@@ -1,13 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use eframe::egui;
-use fo3autoclick::ui::Fo3App;
+use fo3autoclick::ui::{Fo3App, build_viewport};
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 620.0])
-            .with_min_inner_size([380.0, 480.0]),
+        viewport: build_viewport(),
         ..Default::default()
     };
 
