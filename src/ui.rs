@@ -326,6 +326,12 @@ impl eframe::App for Fo3App {
 
                     changed |= ui
                         .checkbox(
+                            &mut self.config.auto_renew_contract,
+                            "ต่อสัญญาสตาฟ/นักเตะอัตโนมัติ (ใช้ EP) — หากปิดไว้จะหยุดและแจ้งเตือนทันที",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
                             &mut self.config.popup_alert_enabled,
                             "แสดงป๊อปอัปแจ้งเตือน (MessageBox)",
                         )

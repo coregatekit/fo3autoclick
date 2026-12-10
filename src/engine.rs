@@ -20,6 +20,7 @@ pub enum AlertReason {
     SimulationTimeout,
     StuckState { state: GameState, clicks: u32 },
     MaxMatchesReached(u32),
+    ContractRenewalRequired,
 }
 
 impl AlertReason {
@@ -49,6 +50,9 @@ impl AlertReason {
             }
             AlertReason::MaxMatchesReached(count) => {
                 format!("จำลองครบตามจำนวนที่ตั้งไว้แล้ว ({count} นัด)")
+            }
+            AlertReason::ContractRenewalRequired => {
+                "พบหน้าต่างต่อสัญญาสตาฟ/นักเตะ กรุณาตรวจสอบและกดต่อสัญญา (หรือเปิด 'ต่อสัญญาอัตโนมัติ' ในการตั้งค่า)".to_string()
             }
         }
     }
@@ -188,12 +192,24 @@ impl BotEngine {
                     log: None,
                 }
             }
-            GameState::LeagueHub | GameState::SimReady | GameState::PostMatchAction => {
+            GameState::ContractRenewal if !self.config.auto_renew_contract => {
+                self.unknown_since = None;
+                self.simulating_since = None;
+                self.emit_alert(state, AlertReason::ContractRenewalRequired)
+            }
+            GameState::LeagueHub
+            | GameState::SimReady
+            | GameState::PostMatchAction
+            | GameState::CupResultAction
+            | GameState::ContractRenewal => {
                 self.unknown_since = None;
                 self.simulating_since = None;
 
                 let mut completion_note: Option<String> = None;
-                if state == GameState::SimReady || state == GameState::PostMatchAction {
+                if matches!(
+                    state,
+                    GameState::SimReady | GameState::PostMatchAction | GameState::CupResultAction
+                ) {
                     self.match_in_progress = true;
                 } else if state == GameState::LeagueHub && self.match_in_progress {
                     self.matches_completed += 1;
@@ -263,12 +279,6 @@ impl BotEngine {
                     }
                 }
             }
-            GameState::CupResultAction | GameState::ContractRenewal => EngineStep {
-                state,
-                action: BotAction::None,
-                alert: None,
-                log: None,
-            },
         }
     }
 }
@@ -327,6 +337,19 @@ mod tests {
 
     fn frame_unknown() -> RgbaFrame {
         make_base_frame()
+    }
+
+    fn frame_cup_result() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.816, 0.937, 0.839, 0.974, [240, 205, 25, 255]);
+        f
+    }
+
+    fn frame_contract_renewal() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.434, 0.783, 0.496, 0.813, [225, 225, 225, 255]);
+        fill_rect(&mut f, 0.504, 0.783, 0.566, 0.813, [240, 205, 25, 255]);
+        f
     }
 
     #[test]
@@ -535,5 +558,103 @@ mod tests {
         assert_eq!(engine.matches_completed(), 1);
         assert_eq!(done.action, BotAction::None);
         assert_eq!(done.alert, Some(AlertReason::MaxMatchesReached(1)));
+    }
+
+    #[test]
+    fn clicks_cup_result_action_and_counts_match_on_return_to_league_hub() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 300,
+            max_same_state_clicks: 2,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        engine.step(CaptureOutcome::Frame(frame_league_hub()), t0);
+        engine.step(
+            CaptureOutcome::Frame(frame_simulating()),
+            t0 + Duration::from_secs(1),
+        );
+        // 2 clicks in PostMatchAction
+        let p1 = engine.step(
+            CaptureOutcome::Frame(frame_post_match()),
+            t0 + Duration::from_secs(2),
+        );
+        assert!(matches!(p1.action, BotAction::Click(_)));
+        let p2 = engine.step(
+            CaptureOutcome::Frame(frame_post_match()),
+            t0 + Duration::from_secs(3),
+        );
+        assert!(matches!(p2.action, BotAction::Click(_)));
+
+        // Transitioning to CupResultAction resets same_state_clicks and clicks the cup icon
+        let c1 = engine.step(
+            CaptureOutcome::Frame(frame_cup_result()),
+            t0 + Duration::from_secs(4),
+        );
+        assert_eq!(c1.state, GameState::CupResultAction);
+        assert!(matches!(c1.action, BotAction::Click(_)));
+        assert!(c1.alert.is_none());
+
+        let back = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_secs(5),
+        );
+        assert_eq!(back.state, GameState::LeagueHub);
+        assert_eq!(engine.matches_completed(), 1);
+    }
+
+    #[test]
+    fn alerts_immediately_on_contract_renewal_when_auto_renew_disabled() {
+        let cfg = BotConfig {
+            auto_renew_contract: false,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let step = engine.step(CaptureOutcome::Frame(frame_contract_renewal()), t0);
+        assert_eq!(step.state, GameState::ContractRenewal);
+        assert_eq!(step.action, BotAction::None);
+        assert_eq!(step.alert, Some(AlertReason::ContractRenewalRequired));
+        assert!(!AlertReason::ContractRenewalRequired.message_th().is_empty());
+    }
+
+    #[test]
+    fn clicks_renew_on_contract_renewal_when_auto_renew_enabled_and_guards_stuck() {
+        let cfg = BotConfig {
+            auto_renew_contract: true,
+            click_cooldown_ms: 300,
+            max_same_state_clicks: 2,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let s1 = engine.step(CaptureOutcome::Frame(frame_contract_renewal()), t0);
+        assert_eq!(s1.state, GameState::ContractRenewal);
+        assert!(matches!(s1.action, BotAction::Click(_)));
+        assert!(s1.alert.is_none());
+
+        let s2 = engine.step(
+            CaptureOutcome::Frame(frame_contract_renewal()),
+            t0 + Duration::from_secs(1),
+        );
+        assert!(matches!(s2.action, BotAction::Click(_)));
+        assert!(s2.alert.is_none());
+
+        // Still stuck on contract popup (e.g. insufficient EP) -> StuckState alert
+        let s3 = engine.step(
+            CaptureOutcome::Frame(frame_contract_renewal()),
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(s3.action, BotAction::None);
+        assert_eq!(
+            s3.alert,
+            Some(AlertReason::StuckState {
+                state: GameState::ContractRenewal,
+                clicks: 2,
+            })
+        );
     }
 }
