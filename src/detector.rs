@@ -82,6 +82,7 @@ pub enum GameState {
     PostMatchAction,
     CupResultAction,
     ContractRenewal,
+    LevelUpPopup,
     Unknown,
 }
 
@@ -94,6 +95,7 @@ impl GameState {
             GameState::PostMatchAction => "หน้าหลังจบแมตช์ (ต่อไป / สุ่มรางวัล)",
             GameState::CupResultAction => "หน้าสรุปผลรายการชิงถ้วย (ต่อไป / ยอมรับ / จบ)",
             GameState::ContractRenewal => "หน้าต่างต่อสัญญาสตาฟ/นักเตะ",
+            GameState::LevelUpPopup => "ผู้จัดการเลเวลเพิ่มขึ้น (ยอมรับ)",
             GameState::Unknown => "ไม่รู้จักหน้าจอนี้",
         }
     }
@@ -206,6 +208,35 @@ const CONTRACT_ABOVE_GUARD_ROI: NormRect = NormRect {
 const CONTRACT_RENEW_TARGET: ClickTarget = ClickTarget {
     norm_x: 0.535,
     norm_y: 0.798,
+};
+
+const LEVEL_UP_BALL_YELLOW_ROI: NormRect = NormRect {
+    x0: 0.461,
+    y0: 0.280,
+    x1: 0.535,
+    y1: 0.411,
+};
+const LEVEL_UP_ACCEPT_WHITE_ROI: NormRect = NormRect {
+    x0: 0.472,
+    y0: 0.789,
+    x1: 0.527,
+    y1: 0.817,
+};
+const LEVEL_UP_LEFT_DARK_ROI: NormRect = NormRect {
+    x0: 0.360,
+    y0: 0.785,
+    x1: 0.450,
+    y1: 0.820,
+};
+const LEVEL_UP_RIGHT_DARK_ROI: NormRect = NormRect {
+    x0: 0.550,
+    y0: 0.785,
+    x1: 0.640,
+    y1: 0.820,
+};
+const LEVEL_UP_ACCEPT_TARGET: ClickTarget = ClickTarget {
+    norm_x: 0.500,
+    norm_y: 0.803,
 };
 
 const CUP_ACTION_LEFT_CORE_ROI: NormRect = NormRect {
@@ -341,6 +372,22 @@ pub fn classify_frame(frame: &RgbaFrame) -> DetectionResult {
         return DetectionResult {
             state: GameState::ContractRenewal,
             click_target: Some(CONTRACT_RENEW_TARGET),
+        };
+    }
+
+    // 0b. Manager Level Up modal popup ("ผู้จัดการเลเวลเพิ่มขึ้น"): golden ball + centered white "ยอมรับ" flanked by dark modal body.
+    let level_up_ball = roi_ratio(frame, LEVEL_UP_BALL_YELLOW_ROI, 2, is_bright_yellow);
+    let level_up_btn = roi_ratio(frame, LEVEL_UP_ACCEPT_WHITE_ROI, 2, is_white_or_light_gray);
+    let level_up_left = roi_ratio(frame, LEVEL_UP_LEFT_DARK_ROI, 3, is_dark);
+    let level_up_right = roi_ratio(frame, LEVEL_UP_RIGHT_DARK_ROI, 3, is_dark);
+    if level_up_ball >= 0.25
+        && level_up_btn >= 0.55
+        && level_up_left >= 0.70
+        && level_up_right >= 0.70
+    {
+        return DetectionResult {
+            state: GameState::LevelUpPopup,
+            click_target: Some(LEVEL_UP_ACCEPT_TARGET),
         };
     }
 
@@ -581,6 +628,21 @@ mod tests {
         assert!(
             (968..=1086).contains(&cx) && (846..=878).contains(&cy),
             "expected click inside ต่อสัญญา button, got ({cx}, {cy})"
+        );
+    }
+
+    #[test]
+    fn classifies_auto17_as_level_up_popup_with_accept_button_target() {
+        let frame = load_client_screenshot("auto17.png");
+        let res = classify_frame(&frame);
+        assert_eq!(res.state, GameState::LevelUpPopup);
+        let target = res
+            .click_target
+            .expect("LevelUpPopup should have accept button target");
+        let (cx, cy) = target.to_client_coords(1920, 1080);
+        assert!(
+            (906..=1012).contains(&cx) && (852..=882).contains(&cy),
+            "expected click inside ยอมรับ button, got ({cx}, {cy})"
         );
     }
 }

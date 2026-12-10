@@ -201,7 +201,8 @@ impl BotEngine {
             | GameState::SimReady
             | GameState::PostMatchAction
             | GameState::CupResultAction
-            | GameState::ContractRenewal => {
+            | GameState::ContractRenewal
+            | GameState::LevelUpPopup => {
                 self.unknown_since = None;
                 self.simulating_since = None;
 
@@ -349,6 +350,13 @@ mod tests {
         let mut f = make_base_frame();
         fill_rect(&mut f, 0.434, 0.783, 0.496, 0.813, [225, 225, 225, 255]);
         fill_rect(&mut f, 0.504, 0.783, 0.566, 0.813, [240, 205, 25, 255]);
+        f
+    }
+
+    fn frame_level_up_popup() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.461, 0.280, 0.535, 0.411, [240, 205, 25, 255]);
+        fill_rect(&mut f, 0.472, 0.789, 0.527, 0.817, [225, 225, 225, 255]);
         f
     }
 
@@ -656,5 +664,35 @@ mod tests {
                 clicks: 2,
             })
         );
+    }
+
+    #[test]
+    fn clicks_accept_on_level_up_popup_without_losing_match_progress() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 300,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        engine.step(CaptureOutcome::Frame(frame_league_hub()), t0);
+        engine.step(
+            CaptureOutcome::Frame(frame_simulating()),
+            t0 + Duration::from_secs(1),
+        );
+        let lvl = engine.step(
+            CaptureOutcome::Frame(frame_level_up_popup()),
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(lvl.state, GameState::LevelUpPopup);
+        assert!(matches!(lvl.action, BotAction::Click(_)));
+        assert!(lvl.alert.is_none());
+
+        let back = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_secs(4),
+        );
+        assert_eq!(back.state, GameState::LeagueHub);
+        assert_eq!(engine.matches_completed(), 1);
     }
 }
