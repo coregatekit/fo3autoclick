@@ -291,7 +291,16 @@ impl eframe::App for Fo3App {
                             changed |= ui
                                 .add(
                                     egui::DragValue::new(&mut self.config.unknown_timeout_secs)
-                                        .range(3..=120),
+                                        .range(3..=600),
+                                )
+                                .changed();
+                            ui.end_row();
+
+                            ui.label("เตือนเมื่อหน้าจอดำขณะโหลดเกิน (วินาที):");
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut self.config.black_screen_timeout_secs)
+                                        .range(5..=600),
                                 )
                                 .changed();
                             ui.end_row();

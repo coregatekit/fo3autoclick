@@ -175,7 +175,7 @@ impl BotEngine {
 
         let entered = self.black_since.is_none();
         let since = *self.black_since.get_or_insert(now);
-        let timeout = Duration::from_secs(self.config.unknown_timeout_secs.saturating_mul(2));
+        let timeout = Duration::from_secs(self.config.black_screen_timeout_secs);
         if now.saturating_duration_since(since) >= timeout {
             return self.emit_alert(GameState::Unknown, AlertReason::BlackScreenTimeout);
         }
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn alerts_when_black_screen_persists_beyond_timeout() {
         let cfg = BotConfig {
-            unknown_timeout_secs: 5,
+            black_screen_timeout_secs: 10,
             ..BotConfig::default()
         };
         let mut engine = BotEngine::new(cfg);
@@ -798,5 +798,29 @@ mod tests {
         assert_eq!(b3.action, BotAction::None);
         assert_eq!(b3.alert, Some(AlertReason::BlackScreenTimeout));
         assert!(!AlertReason::BlackScreenTimeout.message_th().is_empty());
+    }
+
+    #[test]
+    fn black_screen_timeout_uses_dedicated_config_independently_of_unknown_timeout() {
+        let cfg = BotConfig {
+            unknown_timeout_secs: 3,
+            black_screen_timeout_secs: 15,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let b1 = engine.step(CaptureOutcome::BlackFrame, t0);
+        assert!(b1.alert.is_none());
+
+        // Past 2 * unknown_timeout_secs (6s), still within black_screen_timeout_secs (15s) -> must NOT alert
+        let b2 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(10));
+        assert_eq!(b2.action, BotAction::None);
+        assert!(b2.alert.is_none());
+
+        // Past black_screen_timeout_secs (15s) -> alerts BlackScreenTimeout
+        let b3 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(16));
+        assert_eq!(b3.action, BotAction::None);
+        assert_eq!(b3.alert, Some(AlertReason::BlackScreenTimeout));
     }
 }
