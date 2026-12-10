@@ -2,12 +2,14 @@ pub const DEFAULT_WINDOW_TITLE: &str = "Project FIFA ONLINE 3 TH";
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
 pub const DEFAULT_CLICK_COOLDOWN_MS: u64 = 1200;
 pub const DEFAULT_UNKNOWN_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_BLACK_SCREEN_TIMEOUT_SECS: u64 = 30;
 pub const DEFAULT_SIM_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_MAX_SAME_STATE_CLICKS: u32 = 8;
 
 pub const MIN_POLL_INTERVAL_MS: u64 = 100;
 pub const MIN_CLICK_COOLDOWN_MS: u64 = 300;
 pub const MIN_UNKNOWN_TIMEOUT_SECS: u64 = 3;
+pub const MIN_BLACK_SCREEN_TIMEOUT_SECS: u64 = 5;
 pub const MIN_SIM_TIMEOUT_SECS: u64 = 15;
 pub const MIN_MAX_SAME_STATE_CLICKS: u32 = 2;
 
@@ -23,6 +25,7 @@ pub struct BotConfig {
     pub poll_interval_ms: u64,
     pub click_cooldown_ms: u64,
     pub unknown_timeout_secs: u64,
+    pub black_screen_timeout_secs: u64,
     pub sim_timeout_secs: u64,
     pub max_same_state_clicks: u32,
     pub max_matches: u32,
@@ -39,6 +42,7 @@ impl Default for BotConfig {
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
             click_cooldown_ms: DEFAULT_CLICK_COOLDOWN_MS,
             unknown_timeout_secs: DEFAULT_UNKNOWN_TIMEOUT_SECS,
+            black_screen_timeout_secs: DEFAULT_BLACK_SCREEN_TIMEOUT_SECS,
             sim_timeout_secs: DEFAULT_SIM_TIMEOUT_SECS,
             max_same_state_clicks: DEFAULT_MAX_SAME_STATE_CLICKS,
             max_matches: 0,
@@ -64,6 +68,9 @@ impl BotConfig {
             poll_interval_ms: self.poll_interval_ms.max(MIN_POLL_INTERVAL_MS),
             click_cooldown_ms: self.click_cooldown_ms.max(MIN_CLICK_COOLDOWN_MS),
             unknown_timeout_secs: self.unknown_timeout_secs.max(MIN_UNKNOWN_TIMEOUT_SECS),
+            black_screen_timeout_secs: self
+                .black_screen_timeout_secs
+                .max(MIN_BLACK_SCREEN_TIMEOUT_SECS),
             sim_timeout_secs: self.sim_timeout_secs.max(MIN_SIM_TIMEOUT_SECS),
             max_same_state_clicks: self.max_same_state_clicks.max(MIN_MAX_SAME_STATE_CLICKS),
             max_matches: self.max_matches,
@@ -86,6 +93,7 @@ mod tests {
         assert_eq!(cfg.poll_interval_ms, 500);
         assert_eq!(cfg.click_cooldown_ms, 1200);
         assert_eq!(cfg.unknown_timeout_secs, 10);
+        assert_eq!(cfg.black_screen_timeout_secs, 30);
         assert_eq!(cfg.sim_timeout_secs, 120);
         assert_eq!(cfg.max_same_state_clicks, 8);
         assert_eq!(cfg.max_matches, 0);
@@ -102,6 +110,7 @@ mod tests {
             poll_interval_ms: 0,
             click_cooldown_ms: 50,
             unknown_timeout_secs: 1,
+            black_screen_timeout_secs: 1,
             sim_timeout_secs: 5,
             max_same_state_clicks: 0,
             max_matches: 0,
@@ -116,6 +125,7 @@ mod tests {
         assert_eq!(clean.poll_interval_ms, 100);
         assert_eq!(clean.click_cooldown_ms, 300);
         assert_eq!(clean.unknown_timeout_secs, 3);
+        assert_eq!(clean.black_screen_timeout_secs, 5);
         assert_eq!(clean.sim_timeout_secs, 15);
         assert_eq!(clean.max_same_state_clicks, 2);
         assert_eq!(clean.max_matches, 0);
@@ -130,6 +140,7 @@ mod tests {
             poll_interval_ms: 750,
             click_cooldown_ms: 1500,
             unknown_timeout_secs: 20,
+            black_screen_timeout_secs: 60,
             sim_timeout_secs: 180,
             max_same_state_clicks: 12,
             max_matches: 38,
@@ -144,6 +155,7 @@ mod tests {
         assert_eq!(clean.poll_interval_ms, 750);
         assert_eq!(clean.click_cooldown_ms, 1500);
         assert_eq!(clean.unknown_timeout_secs, 20);
+        assert_eq!(clean.black_screen_timeout_secs, 60);
         assert_eq!(clean.sim_timeout_secs, 180);
         assert_eq!(clean.max_same_state_clicks, 12);
         assert_eq!(clean.max_matches, 38);
