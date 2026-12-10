@@ -195,8 +195,13 @@ impl<B: GameBackend> WorkerLoop<B> {
     }
 
     fn push_log(&self, msg: String) {
+        let elapsed = self.current_elapsed_secs(Instant::now());
+        let h = elapsed / 3600;
+        let m = (elapsed % 3600) / 60;
+        let s = elapsed % 60;
+        let line = format!("[{h:02}:{m:02}:{s:02}] {msg}");
         self.update_snapshot(|snap| {
-            snap.logs.push(msg);
+            snap.logs.push(line);
             if snap.logs.len() > MAX_LOG_ENTRIES {
                 let overflow = snap.logs.len() - MAX_LOG_ENTRIES;
                 snap.logs.drain(0..overflow);
@@ -307,9 +312,23 @@ impl<B: GameBackend> WorkerLoop<B> {
                 self.push_log("หยุดการทำงานและรีเซ็ตตัวนับ".to_string());
             }
             WorkerCommand::UpdateConfig(new_cfg) => {
-                self.config = new_cfg.sanitized();
-                self.engine.update_config(self.config.clone());
-                self.push_log("อัปเดตการตั้งค่าแล้ว".to_string());
+                let sanitized = new_cfg.sanitized();
+                if sanitized != self.config {
+                    let mode_label = match sanitized.input_mode {
+                        InputMode::BackgroundPostMessage => "PostMessage",
+                        InputMode::ForegroundSendInput => "SendInput",
+                    };
+                    self.config = sanitized;
+                    self.engine.update_config(self.config.clone());
+                    self.push_log(format!(
+                        "อัปเดตการตั้งค่า: mode={mode_label}, poll={}ms, cooldown={}ms, unknown={}s, black={}s, auto_renew={}",
+                        self.config.poll_interval_ms,
+                        self.config.click_cooldown_ms,
+                        self.config.unknown_timeout_secs,
+                        self.config.black_screen_timeout_secs,
+                        self.config.auto_renew_contract
+                    ));
+                }
             }
             WorkerCommand::DismissAlert => {
                 if self.status == RunStatus::Alerted {
@@ -362,11 +381,10 @@ impl<B: GameBackend> WorkerLoop<B> {
             snap.elapsed_secs = elapsed;
         });
 
-        if let Some(log_msg) = step.log {
-            self.push_log(log_msg);
-        }
-
         if let Some(reason) = step.alert {
+            if let Some(log_msg) = step.log {
+                self.push_log(log_msg);
+            }
             let msg = reason.message_th();
             self.pause_timer(now);
             self.status = RunStatus::Alerted;
@@ -392,10 +410,24 @@ impl<B: GameBackend> WorkerLoop<B> {
                     frame_dims.unwrap_or((1920, 1080))
                 };
                 let (cx, cy) = target.to_client_coords(w, h);
+                let mode_label = match self.config.input_mode {
+                    InputMode::BackgroundPostMessage => "PostMessage",
+                    InputMode::ForegroundSendInput => "SendInput",
+                };
+                let base_log = step
+                    .log
+                    .unwrap_or_else(|| format!("คลิก {}", step.state.label_th()));
+                self.push_log(format!(
+                    "{base_log} @ ({cx}, {cy}) [{w}x{h}, {mode_label}]"
+                ));
                 if let Err(err) = self.backend.click(info.hwnd, cx, cy, self.config.input_mode) {
                     self.push_log(format!("ส่งคำสั่งคลิกไม่สำเร็จ ({cx}, {cy}): {err}"));
                 }
+            } else if let Some(log_msg) = step.log {
+                self.push_log(log_msg);
             }
+        } else if let Some(log_msg) = step.log {
+            self.push_log(log_msg);
         }
     }
 
@@ -416,11 +448,19 @@ impl<B: GameBackend> WorkerLoop<B> {
                 self.update_snapshot(|snap| {
                     snap.current_state = det.state;
                 });
+                let target_note = det
+                    .click_target
+                    .map(|t| {
+                        let (cx, cy) = t.to_client_coords(frame.width, frame.height);
+                        format!(" | เป้าคลิก ({cx}, {cy})")
+                    })
+                    .unwrap_or_default();
                 self.push_log(format!(
-                    "ทดสอบจับภาพสำเร็จ ({}x{}): {}",
+                    "ทดสอบจับภาพสำเร็จ ({}x{}): {}{}",
                     frame.width,
                     frame.height,
-                    det.state.label_th()
+                    det.state.label_th(),
+                    target_note
                 ));
             }
             CaptureOutcome::BlackFrame => {
@@ -688,5 +728,50 @@ mod tests {
             now + Duration::from_secs(1),
             Duration::from_secs(1),
         ));
+    }
+
+    #[test]
+    fn worker_skips_duplicate_update_config_log_and_logs_click_coordinates() {
+        let backend = FakeBackend::new(
+            Some(fake_window()),
+            CaptureOutcome::Frame(make_league_hub_frame()),
+        );
+        let cfg = BotConfig {
+            poll_interval_ms: 100,
+            click_cooldown_ms: 300,
+            ..BotConfig::default()
+        };
+        let handle = BotHandle::spawn_with_backend(cfg.clone(), backend);
+
+        // Sending unchanged config twice should NOT spam "อัปเดตการตั้งค่า"
+        handle.send(WorkerCommand::UpdateConfig(cfg.clone()));
+        handle.send(WorkerCommand::UpdateConfig(cfg.clone()));
+
+        // Sending a changed config SHOULD log once with timeout details
+        let mut changed_cfg = cfg;
+        changed_cfg.black_screen_timeout_secs = 45;
+        handle.send(WorkerCommand::UpdateConfig(changed_cfg));
+        handle.send(WorkerCommand::Start);
+
+        let done = wait_until(Duration::from_secs(2), || {
+            handle
+                .snapshot()
+                .logs
+                .iter()
+                .any(|l| l.contains("1221") && l.contains("966"))
+        });
+        let logs = handle.snapshot().logs;
+        let update_logs = logs
+            .iter()
+            .filter(|l| l.contains("อัปเดตการตั้งค่า"))
+            .count();
+        assert_eq!(
+            update_logs, 1,
+            "unchanged UpdateConfig must not spam logs, got logs: {logs:?}"
+        );
+        assert!(
+            done,
+            "click log should include client coordinates (1221, 966), got logs: {logs:?}"
+        );
     }
 }

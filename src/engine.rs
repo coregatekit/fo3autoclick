@@ -150,8 +150,11 @@ impl BotEngine {
                 if frame.is_valid() && frame.is_all_black() {
                     self.step_black_frame(now)
                 } else {
-                    self.black_since = None;
-                    self.step_frame(&frame, now)
+                    let black_wait_secs = self
+                        .black_since
+                        .take()
+                        .map(|since| now.saturating_duration_since(since).as_secs());
+                    self.step_frame(&frame, now, black_wait_secs)
                 }
             }
         }
@@ -185,32 +188,62 @@ impl BotEngine {
             action: BotAction::None,
             alert: None,
             log: if entered {
-                Some("พบหน้าจอดำ (กำลังโหลด) — รอหน้าจอโหลดเสร็จ...".to_string())
+                Some(format!(
+                    "พบหน้าจอดำ (กำลังโหลด) — รอได้สูงสุด {} วินาที",
+                    self.config.black_screen_timeout_secs
+                ))
             } else {
                 None
             },
         }
     }
 
-    fn step_frame(&mut self, frame: &RgbaFrame, now: Instant) -> EngineStep {
+    fn step_frame(
+        &mut self,
+        frame: &RgbaFrame,
+        now: Instant,
+        black_wait_secs: Option<u64>,
+    ) -> EngineStep {
         let det = classify_frame(frame);
+        let prev_state = self.last_state;
         let state = det.state;
         self.last_state = state;
+
+        let recovery_note = black_wait_secs.map(|secs| {
+            format!(
+                "หายจากจอดำหลังรอ {} วินาที -> {}",
+                secs,
+                state.label_th()
+            )
+        });
 
         match state {
             GameState::Unknown => {
                 self.simulating_since = None;
+                let entered = self.unknown_since.is_none();
                 let since = *self.unknown_since.get_or_insert(now);
                 if now.saturating_duration_since(since)
                     >= Duration::from_secs(self.config.unknown_timeout_secs)
                 {
                     return self.emit_alert(state, AlertReason::UnknownScreenTimeout);
                 }
+                let log = match (recovery_note, entered) {
+                    (Some(rec), _) => Some(format!(
+                        "{rec} (รอไม่รู้จักหน้าจอสูงสุด {} วินาที)",
+                        self.config.unknown_timeout_secs
+                    )),
+                    (None, true) => Some(format!(
+                        "ตรวจพบหน้าจอไม่รู้จัก (ก่อนหน้า: {}) — รอได้สูงสุด {} วินาที",
+                        prev_state.label_th(),
+                        self.config.unknown_timeout_secs
+                    )),
+                    (None, false) => None,
+                };
                 EngineStep {
                     state,
                     action: BotAction::None,
                     alert: None,
-                    log: None,
+                    log,
                 }
             }
             GameState::Simulating => {
@@ -219,17 +252,27 @@ impl BotEngine {
                 self.last_click_state = None;
                 self.match_in_progress = true;
 
+                let entered = self.simulating_since.is_none();
                 let since = *self.simulating_since.get_or_insert(now);
                 if now.saturating_duration_since(since)
                     >= Duration::from_secs(self.config.sim_timeout_secs)
                 {
                     return self.emit_alert(state, AlertReason::SimulationTimeout);
                 }
+                let log = match (recovery_note, entered) {
+                    (Some(rec), _) => Some(rec),
+                    (None, true) => Some(format!(
+                        "เปลี่ยนสถานะ: {} -> {}",
+                        prev_state.label_th(),
+                        state.label_th()
+                    )),
+                    (None, false) => None,
+                };
                 EngineStep {
                     state,
                     action: BotAction::None,
                     alert: None,
-                    log: None,
+                    log,
                 }
             }
             GameState::ContractRenewal if !self.config.auto_renew_contract => {
@@ -275,6 +318,19 @@ impl BotEngine {
                     self.last_click_state = Some(state);
                 }
 
+                let mut prefix_notes: Vec<String> = Vec::new();
+                if let Some(rec) = recovery_note {
+                    prefix_notes.push(rec);
+                }
+                if let Some(done) = completion_note {
+                    prefix_notes.push(done);
+                }
+                let prefix = if prefix_notes.is_empty() {
+                    None
+                } else {
+                    Some(prefix_notes.join(" | "))
+                };
+
                 if let Some(last_click) = self.last_click_at {
                     if now.saturating_duration_since(last_click)
                         < Duration::from_millis(self.config.click_cooldown_ms)
@@ -283,7 +339,7 @@ impl BotEngine {
                             state,
                             action: BotAction::None,
                             alert: None,
-                            log: completion_note,
+                            log: prefix,
                         };
                     }
                 }
@@ -301,9 +357,15 @@ impl BotEngine {
                 if let Some(target) = det.click_target {
                     self.same_state_clicks += 1;
                     self.last_click_at = Some(now);
-                    let click_log = match completion_note {
-                        Some(note) => format!("{note} -> คลิก {}", state.label_th()),
-                        None => format!("คลิก {}", state.label_th()),
+                    let click_text = format!(
+                        "คลิก {} (ครั้งที่ {}/{})",
+                        state.label_th(),
+                        self.same_state_clicks,
+                        self.config.max_same_state_clicks
+                    );
+                    let click_log = match prefix {
+                        Some(note) => format!("{note} -> {click_text}"),
+                        None => click_text,
                     };
                     EngineStep {
                         state,
@@ -316,7 +378,7 @@ impl BotEngine {
                         state,
                         action: BotAction::None,
                         alert: None,
-                        log: completion_note,
+                        log: prefix,
                     }
                 }
             }
@@ -822,5 +884,44 @@ mod tests {
         let b3 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(16));
         assert_eq!(b3.action, BotAction::None);
         assert_eq!(b3.alert, Some(AlertReason::BlackScreenTimeout));
+    }
+
+    #[test]
+    fn logs_state_transitions_and_black_screen_recovery_duration() {
+        let cfg = BotConfig {
+            black_screen_timeout_secs: 30,
+            click_cooldown_ms: 300,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        engine.step(CaptureOutcome::Frame(frame_league_hub()), t0);
+
+        let sim = engine.step(
+            CaptureOutcome::Frame(frame_simulating()),
+            t0 + Duration::from_secs(1),
+        );
+        let sim_log = sim
+            .log
+            .expect("transitioning into Simulating should emit a state-transition log");
+        assert!(sim_log.contains("กำลังจำลอง"));
+
+        let b1 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(2));
+        let b1_log = b1.log.expect("entering BlackFrame should emit log");
+        assert!(
+            b1_log.contains("30"),
+            "black screen log should mention configured timeout (30s), got: {b1_log}"
+        );
+
+        let rec = engine.step(
+            CaptureOutcome::Frame(frame_post_match()),
+            t0 + Duration::from_secs(6),
+        );
+        let rec_log = rec.log.expect("recovering from BlackFrame should emit log");
+        assert!(
+            rec_log.contains("4") && rec_log.contains("จอดำ"),
+            "recovery log should mention black duration (4s), got: {rec_log}"
+        );
     }
 }

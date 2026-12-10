@@ -361,7 +361,17 @@ impl eframe::App for Fo3App {
                 });
 
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("บันทึกการทำงาน (Log)").strong());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("บันทึกการทำงาน (Log)").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!snap.logs.is_empty(), egui::Button::new("📋 คัดลอก Log").small())
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(snap.logs.join("\n"));
+                    }
+                });
+            });
 
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
