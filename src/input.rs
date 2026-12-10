@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
@@ -44,6 +44,16 @@ fn ensure_events_sent(sent: u32, expected: u32, stage: &str) -> Result<(), Strin
     Ok(())
 }
 
+fn format_post_message_error(stage: &str, win32_err: u32) -> String {
+    if win32_err == ERROR_ACCESS_DENIED.0 {
+        format!(
+            "ส่งคลิก ({stage}) ถูกปฏิเสธสิทธิ์ (ERROR_ACCESS_DENIED) เนื่องจากเกมรันเป็น Administrator — กรุณารัน fo3autoclick แบบ Run as administrator"
+        )
+    } else {
+        format!("PostMessageW({stage}) failed (Win32 error {win32_err})")
+    }
+}
+
 pub fn send_click(hwnd_raw: isize, x: i32, y: i32, mode: InputMode) -> Result<(), String> {
     if hwnd_raw == 0 {
         return Err("Invalid window handle".to_string());
@@ -62,15 +72,18 @@ pub fn send_click(hwnd_raw: isize, x: i32, y: i32, mode: InputMode) -> Result<()
 fn send_background_click(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
     let lparam = LPARAM(pack_lparam(x, y));
     unsafe {
-        PostMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam)
-            .map_err(|e| format!("PostMessageW(WM_MOUSEMOVE) failed: {e}"))?;
-        PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(MK_LBUTTON_FLAG), lparam)
-            .map_err(|e| format!("PostMessageW(WM_LBUTTONDOWN) failed: {e}"))?;
+        if PostMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam).is_err() {
+            return Err(format_post_message_error("WM_MOUSEMOVE", GetLastError().0));
+        }
+        if PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(MK_LBUTTON_FLAG), lparam).is_err() {
+            return Err(format_post_message_error("WM_LBUTTONDOWN", GetLastError().0));
+        }
     }
     thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
     unsafe {
-        PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), lparam)
-            .map_err(|e| format!("PostMessageW(WM_LBUTTONUP) failed: {e}"))?;
+        if PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), lparam).is_err() {
+            return Err(format_post_message_error("WM_LBUTTONUP", GetLastError().0));
+        }
     }
     Ok(())
 }
@@ -156,5 +169,16 @@ mod tests {
         assert!(ensure_events_sent(0, 2, "move/down").is_err());
         assert!(ensure_events_sent(1, 2, "move/down").is_err());
         assert!(ensure_events_sent(2, 2, "move/down").is_ok());
+    }
+
+    #[test]
+    fn format_post_message_error_explains_access_denied_in_thai() {
+        let denied = format_post_message_error("WM_LBUTTONDOWN", 5);
+        assert!(denied.contains("Administrator") || denied.contains("administrator"));
+        assert!(denied.contains("ACCESS_DENIED"));
+
+        let other = format_post_message_error("WM_LBUTTONDOWN", 1400);
+        assert!(other.contains("WM_LBUTTONDOWN"));
+        assert!(other.contains("1400"));
     }
 }

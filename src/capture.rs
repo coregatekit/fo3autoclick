@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{BOOL, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DeleteDC,
     DeleteObject, DIB_RGB_COLORS, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
@@ -38,6 +38,14 @@ pub fn title_matches(title: &str, filter: &str) -> bool {
 
 pub fn should_match_window(window_pid: u32, current_pid: u32, title: &str, filter: &str) -> bool {
     window_pid != current_pid && title_matches(title, filter)
+}
+
+pub fn format_print_window_error(win32_err: u32) -> String {
+    if win32_err == ERROR_ACCESS_DENIED.0 {
+        "PrintWindow ถูกปฏิเสธสิทธิ์ (ERROR_ACCESS_DENIED) เนื่องจากเกมรันในโหมด Administrator — กรุณาปิดโปรแกรมแล้วคลิกขวาเลือก 'Run as administrator'".to_string()
+    } else {
+        format!("PrintWindow failed (Win32 error {win32_err})")
+    }
 }
 
 struct EnumState {
@@ -242,7 +250,8 @@ pub fn capture_client_frame(hwnd_raw: isize) -> CaptureOutcome {
             || PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_CLIENTONLY_FLAG)).as_bool();
 
         if !ok {
-            return CaptureOutcome::CaptureFailed("PrintWindow failed".to_string());
+            let err = GetLastError().0;
+            return CaptureOutcome::CaptureFailed(format_print_window_error(err));
         }
 
         let _ = GdiFlush();
@@ -294,5 +303,15 @@ mod tests {
         assert!(!should_match_window(1234, 1234, "FO3 League Autoclick", "FO3"));
         assert!(should_match_window(5678, 1234, "Project FIFA ONLINE 3 TH", "FIFA"));
         assert!(!should_match_window(5678, 1234, "Notepad", "FIFA"));
+    }
+
+    #[test]
+    fn format_print_window_error_explains_access_denied_in_thai() {
+        let denied = format_print_window_error(5);
+        assert!(denied.contains("Administrator") || denied.contains("administrator"));
+        assert!(denied.contains("ACCESS_DENIED"));
+
+        let other = format_print_window_error(1400);
+        assert!(other.contains("1400"));
     }
 }
