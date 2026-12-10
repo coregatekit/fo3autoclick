@@ -26,10 +26,36 @@
 
 1. **ระบบปฏิบัติการ:** Windows 10 / 11 (64-bit)
 2. **การตั้งค่าในเกม FIFA Online 3:**
-   - ต้องเปิดเกมในโหมด **Windowed (หน้าต่าง)** (แนะนำสัดส่วน 16:9 เช่น `1920x1080`)
+   - ต้องเปิดเกมในโหมด **Windowed (หน้าต่าง)** (แนะนำสัดส่วน 16:9 เช่น `1920x1080` หรือ `1280x720`)
    - **ห้ามกดปุ่มย่อ (`-` / Minimize)** หน้าต่างเกมลง Taskbar เพราะ Windows จะหยุดเรนเดอร์ภาพ DirectX ทำให้จับภาพไม่ได้ — ให้เปิดหน้าต่างเกมทิ้งไว้แล้วเปิดโปรแกรมอื่นมาบังทับแทน
 3. **สิทธิ์ Administrator:**
    - เนื่องจากตัวเกม (`fifazf.exe`) รันด้วยสิทธิ์ Administrator โปรแกรม `fo3autoclick.exe` จึงฝัง UAC Manifest (`requireAdministrator`) ไว้แล้ว เมื่อเปิดโปรแกรมให้กด **Yes** เพื่ออนุญาตสิทธิ์ Administrator
+
+---
+
+## เครื่องมือและสภาพแวดล้อมที่ใช้ Compile (Build Toolchain)
+
+โปรเจกต์นี้คอมไพล์เป็นไฟล์ `.exe` เดี่ยวด้วย **Pure Rust** ไม่ต้องติดตั้ง Node.js, Python หรือ OpenCV DLL เพิ่มเติม แต่ต้องมีเครื่องมือสำหรับ compile บน Windows ดังนี้:
+
+| เครื่องมือ / องค์ประกอบ | รายละเอียดที่แนะนำ | หน้าที่ในโปรเจกต์ |
+|---|---|---|
+| **Rust Toolchain (`rustup`)** | `stable-x86_64-pc-windows-msvc` (รองรับ **Rust Edition 2024** เช่น `rustc 1.85+`; ทดสอบบน `rustc 1.100.1` / `cargo 1.100.1`) | คอมไพเลอร์ `rustc` และตัวจัดการแพ็กเกจ/บิลด์ `cargo` |
+| **Visual Studio Build Tools** | Workload: **Desktop development with C++** + **Windows 10/11 SDK** | ให้ตัว Linker ของ Microsoft (`link.exe`) และไลบรารีระบบ Windows (`.lib`) |
+| **MSVC Manifest Linker Flags** | ทำงานอัตโนมัติผ่าน `build.rs` เฉพาะตอน `--release` | ฝัง `/MANIFEST:EMBED` และ `/MANIFESTUAC:level='requireAdministrator'` ลงใน `fo3autoclick.exe` |
+| **Git** *(ทางเลือก)* | Git for Windows | ใช้โคลนโปรเจกต์และจัดการเวอร์ชัน |
+
+### Crates หลักที่ใช้ (`Cargo.toml`)
+- **`eframe = "0.31"`** (`egui`) — สร้างหน้าต่าง Desktop GUI แบบ Native บน Windows
+- **`windows = "0.58"`** — เรียก Win32 API โดยตรง (`Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Storage_Xps`, `Win32_System_Diagnostics_Debug`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_WindowsAndMessaging`)
+- **`image = "0.25"`** *(feature `png` เท่านั้น)* — โหลดภาพตัวอย่าง `.png` ใน `screenshots/` สำหรับรัน Unit Tests
+
+### ตรวจสอบความพร้อมของเครื่องก่อน Compile
+```powershell
+rustc --version
+cargo --version
+rustup show active-toolchain
+# ควรเห็น target ลงท้ายด้วย x86_64-pc-windows-msvc
+```
 
 ---
 
@@ -43,17 +69,22 @@ target\release\fo3autoclick.exe
 แล้วกด **Yes** บนหน้าต่างขอสิทธิ์ Administrator (UAC)
 
 ### กรณีต้องการ Build จากซอร์สโค้ด
-ต้องติดตั้ง Rust toolchain (พร้อม MSVC Build Tools บน Windows) แล้วรันคำสั่งในโฟลเดอร์โปรเจกต์:
+เปิด PowerShell ในโฟลเดอร์โปรเจกต์ แล้วรันคำสั่ง:
 
 ```powershell
-# รัน Unit Tests ทั้งหมด
+# (ครั้งแรก) ดาวน์โหลด crates ทั้งหมดลงเครื่อง (ต้องต่ออินเทอร์เน็ต)
+cargo fetch
+
+# รัน Unit Tests ทั้งหมด (ไม่ต้องเปิดเกม และไม่ต้องใช้สิทธิ์ Admin)
 cargo test
 
-# Build เวอร์ชัน Release (ได้ไฟล์ที่ target\release\fo3autoclick.exe)
+# Build เวอร์ชัน Release (ได้ไฟล์ที่ target\release\fo3autoclick.exe พร้อมฝัง UAC Admin)
 cargo build --release
 ```
 
-> **หมายเหตุ:** ก่อนรัน `cargo build --release` ซ้ำ หากเปิด `fo3autoclick.exe` ค้างไว้ ให้ปิดโปรแกรมก่อน มิฉะนั้น Windows จะล็อกไฟล์และแจ้ง `Access is denied`
+> **หมายเหตุการ Compile:**
+> - ก่อนรัน `cargo build --release` ซ้ำ หากเปิด `fo3autoclick.exe` ค้างไว้ ให้ปิดโปรแกรมก่อน มิฉะนั้น Windows จะล็อกไฟล์และแจ้ง `Access is denied`
+> - หากเครื่องมี `coreutils` อยู่ใน `PATH` แล้วขึ้น error `linking with link.exe failed` ให้ตรวจสอบว่าติดตั้ง Visual Studio C++ Build Tools ครบถ้วน หรือรันจาก **Developer PowerShell for VS** เพื่อให้ `rustc` เรียกใช้ MSVC `link.exe` ได้ถูกต้อง
 
 ---
 
