@@ -80,6 +80,8 @@ pub enum GameState {
     Simulating,
     SimReady,
     PostMatchAction,
+    CupResultAction,
+    ContractRenewal,
     Unknown,
 }
 
@@ -90,6 +92,8 @@ impl GameState {
             GameState::Simulating => "กำลังจำลองการแข่งขัน...",
             GameState::SimReady => "จำลองเสร็จแล้ว (รอเปิดผลแข่ง)",
             GameState::PostMatchAction => "หน้าหลังจบแมตช์ (ต่อไป / สุ่มรางวัล)",
+            GameState::CupResultAction => "หน้าสรุปผลรายการชิงถ้วย (ต่อไป / ยอมรับ / จบ)",
+            GameState::ContractRenewal => "หน้าต่างต่อสัญญาสตาฟ/นักเตะ",
             GameState::Unknown => "ไม่รู้จักหน้าจอนี้",
         }
     }
@@ -181,6 +185,66 @@ const SIM_GOLD_DIVIDER_ROI: NormRect = NormRect {
     y1: 0.934,
 };
 
+const CONTRACT_RENEW_YELLOW_ROI: NormRect = NormRect {
+    x0: 0.504,
+    y0: 0.783,
+    x1: 0.566,
+    y1: 0.813,
+};
+const CONTRACT_CANCEL_WHITE_ROI: NormRect = NormRect {
+    x0: 0.434,
+    y0: 0.783,
+    x1: 0.496,
+    y1: 0.813,
+};
+const CONTRACT_ABOVE_GUARD_ROI: NormRect = NormRect {
+    x0: 0.434,
+    y0: 0.730,
+    x1: 0.566,
+    y1: 0.765,
+};
+const CONTRACT_RENEW_TARGET: ClickTarget = ClickTarget {
+    norm_x: 0.535,
+    norm_y: 0.798,
+};
+
+const CUP_ACTION_LEFT_CORE_ROI: NormRect = NormRect {
+    x0: 0.818,
+    y0: 0.942,
+    x1: 0.831,
+    y1: 0.968,
+};
+const CUP_ACTION_BOX_ROI: NormRect = NormRect {
+    x0: 0.816,
+    y0: 0.937,
+    x1: 0.839,
+    y1: 0.974,
+};
+const CUP_ACTION_CENTROID_ROI: NormRect = NormRect {
+    x0: 0.814,
+    y0: 0.934,
+    x1: 0.842,
+    y1: 0.978,
+};
+const CUP_ACTION_LEFT_GUARD_ROI: NormRect = NormRect {
+    x0: 0.745,
+    y0: 0.935,
+    x1: 0.805,
+    y1: 0.985,
+};
+const CUP_ACTION_ABOVE_GUARD_ROI: NormRect = NormRect {
+    x0: 0.810,
+    y0: 0.880,
+    x1: 0.845,
+    y1: 0.920,
+};
+const CUP_ACTION_RIGHT_GUARD_ROI: NormRect = NormRect {
+    x0: 0.850,
+    y0: 0.935,
+    x1: 0.890,
+    y1: 0.980,
+};
+
 fn is_bright_yellow([r, g, b, _]: [u8; 4]) -> bool {
     r >= 180 && g >= 145 && b <= 95 && (r as i32 - b as i32) >= 100
 }
@@ -269,6 +333,17 @@ pub fn classify_frame(frame: &RgbaFrame) -> DetectionResult {
         };
     }
 
+    // 0. Contract Renewal modal popup ("ต่อสัญญาสตาฟ"): white "ยกเลิก" + yellow "ต่อสัญญา" centered at bottom of modal.
+    let contract_yellow = roi_ratio(frame, CONTRACT_RENEW_YELLOW_ROI, 2, is_bright_yellow);
+    let contract_white = roi_ratio(frame, CONTRACT_CANCEL_WHITE_ROI, 2, is_white_or_light_gray);
+    let contract_above_yellow = roi_ratio(frame, CONTRACT_ABOVE_GUARD_ROI, 3, is_bright_yellow);
+    if contract_yellow >= 0.45 && contract_white >= 0.45 && contract_above_yellow <= 0.10 {
+        return DetectionResult {
+            state: GameState::ContractRenewal,
+            click_target: Some(CONTRACT_RENEW_TARGET),
+        };
+    }
+
     // 1. League Hub: yellow "แข่งขัน/เริ่มเกม" button + white "จำลองแข่ง" button + non-yellow above.
     let play_yellow = roi_ratio(frame, LEAGUE_PLAY_YELLOW_ROI, 2, is_bright_yellow);
     let sim_white = roi_ratio(frame, LEAGUE_SIM_WHITE_ROI, 2, is_white_or_light_gray);
@@ -287,6 +362,29 @@ pub fn classify_frame(frame: &RgbaFrame) -> DetectionResult {
         if let Some((cx, cy)) = roi_centroid(frame, POST_MATCH_CENTROID_ROI, 2, is_bright_yellow) {
             return DetectionResult {
                 state: GameState::PostMatchAction,
+                click_target: Some(ClickTarget {
+                    norm_x: cx,
+                    norm_y: cy,
+                }),
+            };
+        }
+    }
+
+    // 2b. Ultimate Cup Summary / Results (auto11-13, auto15-16): compact yellow triangle ("ต่อไป") or check circle ("ยอมรับ"/"จบ").
+    let cup_left_core = roi_ratio(frame, CUP_ACTION_LEFT_CORE_ROI, 1, is_bright_yellow);
+    let cup_box_yellow = roi_ratio(frame, CUP_ACTION_BOX_ROI, 2, is_bright_yellow);
+    let cup_left_guard = roi_ratio(frame, CUP_ACTION_LEFT_GUARD_ROI, 2, is_bright_yellow);
+    let cup_above_guard = roi_ratio(frame, CUP_ACTION_ABOVE_GUARD_ROI, 3, is_bright_yellow);
+    let cup_right_guard = roi_ratio(frame, CUP_ACTION_RIGHT_GUARD_ROI, 3, is_bright_yellow);
+    if cup_left_core >= 0.35
+        && cup_box_yellow >= 0.25
+        && cup_left_guard <= 0.05
+        && cup_above_guard <= 0.10
+        && cup_right_guard <= 0.05
+    {
+        if let Some((cx, cy)) = roi_centroid(frame, CUP_ACTION_CENTROID_ROI, 1, is_bright_yellow) {
+            return DetectionResult {
+                state: GameState::CupResultAction,
                 click_target: Some(ClickTarget {
                     norm_x: cx,
                     norm_y: cy,
@@ -445,6 +543,44 @@ mod tests {
         assert!(
             !frame.is_all_black(),
             "single bright pixel must not be treated as an all-black frame"
+        );
+    }
+
+    #[test]
+    fn classifies_auto11_to_auto13_auto15_auto16_as_cup_result_action() {
+        for file in [
+            "auto11.png",
+            "auto12.png",
+            "auto13.png",
+            "auto15.png",
+            "auto16.png",
+        ] {
+            let frame = load_client_screenshot(file);
+            let res = classify_frame(&frame);
+            assert_eq!(res.state, GameState::CupResultAction, "file {file}");
+            let target = res
+                .click_target
+                .expect("CupResultAction should have click target");
+            let (cx, cy) = target.to_client_coords(1920, 1080);
+            assert!(
+                (1568..=1610).contains(&cx) && (1012..=1052).contains(&cy),
+                "{file}: expected click inside cup action icon, got ({cx}, {cy})"
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_auto14_as_contract_renewal_with_renew_button_target() {
+        let frame = load_client_screenshot("auto14.png");
+        let res = classify_frame(&frame);
+        assert_eq!(res.state, GameState::ContractRenewal);
+        let target = res
+            .click_target
+            .expect("ContractRenewal should have renew button target");
+        let (cx, cy) = target.to_client_coords(1920, 1080);
+        assert!(
+            (968..=1086).contains(&cx) && (846..=878).contains(&cy),
+            "expected click inside ต่อสัญญา button, got ({cx}, {cy})"
         );
     }
 }

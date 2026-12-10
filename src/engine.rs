@@ -263,6 +263,12 @@ impl BotEngine {
                     }
                 }
             }
+            GameState::CupResultAction | GameState::ContractRenewal => EngineStep {
+                state,
+                action: BotAction::None,
+                alert: None,
+                log: None,
+            },
         }
     }
 }
