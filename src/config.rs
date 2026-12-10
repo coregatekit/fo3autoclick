@@ -29,6 +29,7 @@ pub struct BotConfig {
     pub input_mode: InputMode,
     pub popup_alert_enabled: bool,
     pub sound_enabled: bool,
+    pub auto_renew_contract: bool,
 }
 
 impl Default for BotConfig {
@@ -44,6 +45,7 @@ impl Default for BotConfig {
             input_mode: InputMode::BackgroundPostMessage,
             popup_alert_enabled: true,
             sound_enabled: true,
+            auto_renew_contract: false,
         }
     }
 }
@@ -68,6 +70,7 @@ impl BotConfig {
             input_mode: self.input_mode,
             popup_alert_enabled: self.popup_alert_enabled,
             sound_enabled: self.sound_enabled,
+            auto_renew_contract: self.auto_renew_contract,
         }
     }
 }
@@ -89,6 +92,7 @@ mod tests {
         assert_eq!(cfg.input_mode, InputMode::BackgroundPostMessage);
         assert!(cfg.popup_alert_enabled);
         assert!(cfg.sound_enabled);
+        assert!(!cfg.auto_renew_contract);
     }
 
     #[test]
@@ -104,6 +108,7 @@ mod tests {
             input_mode: InputMode::BackgroundPostMessage,
             popup_alert_enabled: false,
             sound_enabled: false,
+            auto_renew_contract: false,
         };
 
         let clean = raw.sanitized();
@@ -131,6 +136,7 @@ mod tests {
             input_mode: InputMode::ForegroundSendInput,
             popup_alert_enabled: true,
             sound_enabled: false,
+            auto_renew_contract: true,
         };
 
         let clean = raw.sanitized();
@@ -144,5 +150,6 @@ mod tests {
         assert_eq!(clean.input_mode, InputMode::ForegroundSendInput);
         assert!(clean.popup_alert_enabled);
         assert!(!clean.sound_enabled);
+        assert!(clean.auto_renew_contract);
     }
 }
