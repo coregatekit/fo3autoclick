@@ -749,6 +749,24 @@ mod tests {
     }
 
     #[test]
+    fn classifies_auto20_to_auto22_as_cup_result_action_at_720p() {
+        for file in ["auto20.png", "auto21.png", "auto22.png"] {
+            let frame = load_client_screenshot(file);
+            assert_eq!((frame.width, frame.height), (1280, 720), "file {file}");
+            let res = classify_frame(&frame);
+            assert_eq!(res.state, GameState::CupResultAction, "file {file}");
+            let target = res
+                .click_target
+                .expect("CupResultAction should have click target");
+            let (cx, cy) = target.to_client_coords(frame.width, frame.height);
+            assert!(
+                (1046..=1073).contains(&cx) && (675..=701).contains(&cy),
+                "{file}: expected click inside cup action icon, got ({cx}, {cy})"
+            );
+        }
+    }
+
+    #[test]
     fn classifies_auto19_as_notice_popup_with_accept_button_target() {
         let frame = load_client_screenshot("auto19.png");
         assert_eq!((frame.width, frame.height), (1280, 720));
