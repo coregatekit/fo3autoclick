@@ -1,0 +1,533 @@
+use std::time::{Duration, Instant};
+
+use crate::config::BotConfig;
+use crate::detector::{classify_frame, ClickTarget, GameState, RgbaFrame};
+
+#[derive(Debug, Clone)]
+pub enum CaptureOutcome {
+    Frame(RgbaFrame),
+    WindowNotFound,
+    WindowMinimized,
+    CaptureFailed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlertReason {
+    WindowNotFound,
+    WindowMinimized,
+    CaptureFailed(String),
+    UnknownScreenTimeout,
+    SimulationTimeout,
+    StuckState { state: GameState, clicks: u32 },
+    MaxMatchesReached(u32),
+}
+
+impl AlertReason {
+    pub fn message_th(&self) -> String {
+        match self {
+            AlertReason::WindowNotFound => {
+                "ไม่พบหน้าต่างเกม FIFA Online 3 กรุณาเปิดเกมและตรวจสอบชื่อหน้าต่าง".to_string()
+            }
+            AlertReason::WindowMinimized => {
+                "หน้าต่างเกมถูกพับ (Minimized) อยู่ ทำให้จับภาพหน้าจอไม่ได้ กรุณาเปิดหน้าต่างเกมไว้ด้านหลังโปรแกรมอื่นแทนการพับ".to_string()
+            }
+            AlertReason::CaptureFailed(err) => {
+                format!("ไม่สามารถจับภาพหน้าจอเกมได้: {err}")
+            }
+            AlertReason::UnknownScreenTimeout => {
+                "พบหน้าจอที่ไม่รู้จักนานเกินกำหนด (อาจจบฤดูกาล / นักเตะหมดสัญญา / มีป๊อปอัปแจ้งเตือน) กรุณาตรวจสอบเกม".to_string()
+            }
+            AlertReason::SimulationTimeout => {
+                "การจำลองการแข่งขันใช้เวลานานผิดปกติ กรุณาตรวจสอบหน้าจอเกม".to_string()
+            }
+            AlertReason::StuckState { state, clicks } => {
+                format!(
+                    "บอทคลิกหน้าจอ '{}' ซ้ำ {} ครั้งแล้วแต่หน้าจอไม่เปลี่ยน (อาจตั๋วจำลองหมด หรือเกมไม่รับคลิกพื้นหลัง)",
+                    state.label_th(),
+                    clicks
+                )
+            }
+            AlertReason::MaxMatchesReached(count) => {
+                format!("จำลองครบตามจำนวนที่ตั้งไว้แล้ว ({count} นัด)")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BotAction {
+    None,
+    Click(ClickTarget),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngineStep {
+    pub state: GameState,
+    pub action: BotAction,
+    pub alert: Option<AlertReason>,
+    pub log: Option<String>,
+}
+
+pub struct BotEngine {
+    config: BotConfig,
+    last_state: GameState,
+    last_click_state: Option<GameState>,
+    last_click_at: Option<Instant>,
+    same_state_clicks: u32,
+    unknown_since: Option<Instant>,
+    simulating_since: Option<Instant>,
+    match_in_progress: bool,
+    matches_completed: u32,
+}
+
+impl BotEngine {
+    pub fn new(config: BotConfig) -> Self {
+        Self {
+            config: config.sanitized(),
+            last_state: GameState::Unknown,
+            last_click_state: None,
+            last_click_at: None,
+            same_state_clicks: 0,
+            unknown_since: None,
+            simulating_since: None,
+            match_in_progress: false,
+            matches_completed: 0,
+        }
+    }
+
+    pub fn update_config(&mut self, config: BotConfig) {
+        self.config = config.sanitized();
+    }
+
+    pub fn reset(&mut self) {
+        self.last_state = GameState::Unknown;
+        self.match_in_progress = false;
+        self.matches_completed = 0;
+        self.clear_transient_timers();
+    }
+
+    pub fn clear_transient_timers(&mut self) {
+        self.last_click_state = None;
+        self.last_click_at = None;
+        self.same_state_clicks = 0;
+        self.unknown_since = None;
+        self.simulating_since = None;
+    }
+
+    pub fn matches_completed(&self) -> u32 {
+        self.matches_completed
+    }
+
+    pub fn last_state(&self) -> GameState {
+        self.last_state
+    }
+
+    pub fn step(&mut self, outcome: CaptureOutcome, now: Instant) -> EngineStep {
+        match outcome {
+            CaptureOutcome::WindowNotFound => {
+                return self.emit_alert(self.last_state, AlertReason::WindowNotFound);
+            }
+            CaptureOutcome::WindowMinimized => {
+                return self.emit_alert(self.last_state, AlertReason::WindowMinimized);
+            }
+            CaptureOutcome::CaptureFailed(msg) => {
+                return self.emit_alert(self.last_state, AlertReason::CaptureFailed(msg));
+            }
+            CaptureOutcome::Frame(frame) => self.step_frame(&frame, now),
+        }
+    }
+
+    fn emit_alert(&mut self, state: GameState, reason: AlertReason) -> EngineStep {
+        let log_msg = format!("แจ้งเตือน: {}", reason.message_th());
+        self.clear_transient_timers();
+        EngineStep {
+            state,
+            action: BotAction::None,
+            alert: Some(reason),
+            log: Some(log_msg),
+        }
+    }
+
+    fn step_frame(&mut self, frame: &RgbaFrame, now: Instant) -> EngineStep {
+        let det = classify_frame(frame);
+        let state = det.state;
+        self.last_state = state;
+
+        match state {
+            GameState::Unknown => {
+                self.simulating_since = None;
+                let since = *self.unknown_since.get_or_insert(now);
+                if now.saturating_duration_since(since)
+                    >= Duration::from_secs(self.config.unknown_timeout_secs)
+                {
+                    return self.emit_alert(state, AlertReason::UnknownScreenTimeout);
+                }
+                EngineStep {
+                    state,
+                    action: BotAction::None,
+                    alert: None,
+                    log: None,
+                }
+            }
+            GameState::Simulating => {
+                self.unknown_since = None;
+                self.same_state_clicks = 0;
+                self.last_click_state = None;
+                self.match_in_progress = true;
+
+                let since = *self.simulating_since.get_or_insert(now);
+                if now.saturating_duration_since(since)
+                    >= Duration::from_secs(self.config.sim_timeout_secs)
+                {
+                    return self.emit_alert(state, AlertReason::SimulationTimeout);
+                }
+                EngineStep {
+                    state,
+                    action: BotAction::None,
+                    alert: None,
+                    log: None,
+                }
+            }
+            GameState::LeagueHub | GameState::SimReady | GameState::PostMatchAction => {
+                self.unknown_since = None;
+                self.simulating_since = None;
+
+                let mut completion_note: Option<String> = None;
+                if state == GameState::SimReady || state == GameState::PostMatchAction {
+                    self.match_in_progress = true;
+                } else if state == GameState::LeagueHub && self.match_in_progress {
+                    self.matches_completed += 1;
+                    self.match_in_progress = false;
+                    self.same_state_clicks = 0;
+                    self.last_click_state = None;
+                    completion_note = Some(format!("จบการแข่งขันนัดที่ {}", self.matches_completed));
+                }
+
+                if state == GameState::LeagueHub
+                    && self.config.max_matches > 0
+                    && self.matches_completed >= self.config.max_matches
+                {
+                    return self.emit_alert(
+                        state,
+                        AlertReason::MaxMatchesReached(self.matches_completed),
+                    );
+                }
+
+                if self.last_click_state != Some(state) {
+                    self.same_state_clicks = 0;
+                    self.last_click_state = Some(state);
+                }
+
+                if let Some(last_click) = self.last_click_at {
+                    if now.saturating_duration_since(last_click)
+                        < Duration::from_millis(self.config.click_cooldown_ms)
+                    {
+                        return EngineStep {
+                            state,
+                            action: BotAction::None,
+                            alert: None,
+                            log: completion_note,
+                        };
+                    }
+                }
+
+                if self.same_state_clicks >= self.config.max_same_state_clicks {
+                    return self.emit_alert(
+                        state,
+                        AlertReason::StuckState {
+                            state,
+                            clicks: self.same_state_clicks,
+                        },
+                    );
+                }
+
+                if let Some(target) = det.click_target {
+                    self.same_state_clicks += 1;
+                    self.last_click_at = Some(now);
+                    let click_log = match completion_note {
+                        Some(note) => format!("{note} -> คลิก {}", state.label_th()),
+                        None => format!("คลิก {}", state.label_th()),
+                    };
+                    EngineStep {
+                        state,
+                        action: BotAction::Click(target),
+                        alert: None,
+                        log: Some(click_log),
+                    }
+                } else {
+                    EngineStep {
+                        state,
+                        action: BotAction::None,
+                        alert: None,
+                        log: completion_note,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fill_rect(frame: &mut RgbaFrame, x0: f32, y0: f32, x1: f32, y1: f32, rgba: [u8; 4]) {
+        let px0 = (x0 * frame.width as f32).floor() as u32;
+        let py0 = (y0 * frame.height as f32).floor() as u32;
+        let px1 = (x1 * frame.width as f32).ceil().min(frame.width as f32) as u32;
+        let py1 = (y1 * frame.height as f32).ceil().min(frame.height as f32) as u32;
+        for y in py0..py1 {
+            for x in px0..px1 {
+                let idx = ((y * frame.width + x) * 4) as usize;
+                frame.data[idx..idx + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+
+    fn make_base_frame() -> RgbaFrame {
+        let w = 320u32;
+        let h = 180u32;
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            data.extend_from_slice(&[25, 28, 34, 255]);
+        }
+        RgbaFrame::new(w, h, data)
+    }
+
+    fn frame_league_hub() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.695, 0.872, 0.829, 0.915, [235, 200, 30, 255]);
+        fill_rect(&mut f, 0.580, 0.872, 0.692, 0.915, [225, 225, 225, 255]);
+        f
+    }
+
+    fn frame_simulating() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.250, 0.924, 0.750, 0.930, [145, 120, 40, 255]);
+        f
+    }
+
+    fn frame_sim_ready() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.832, 0.950, 0.850, 0.970, [240, 205, 25, 255]);
+        f
+    }
+
+    fn frame_post_match() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.742, 0.945, 0.845, 0.990, [240, 205, 25, 255]);
+        f
+    }
+
+    fn frame_unknown() -> RgbaFrame {
+        make_base_frame()
+    }
+
+    #[test]
+    fn clicks_league_hub_and_respects_click_cooldown() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 1000,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let step1 = engine.step(CaptureOutcome::Frame(frame_league_hub()), t0);
+        assert_eq!(step1.state, GameState::LeagueHub);
+        assert!(matches!(step1.action, BotAction::Click(_)));
+        assert!(step1.alert.is_none());
+
+        // Within cooldown -> no click
+        let step2 = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_millis(500),
+        );
+        assert_eq!(step2.state, GameState::LeagueHub);
+        assert_eq!(step2.action, BotAction::None);
+        assert!(step2.alert.is_none());
+
+        // Past cooldown -> clicks again
+        let step3 = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_millis(1050),
+        );
+        assert_eq!(step3.state, GameState::LeagueHub);
+        assert!(matches!(step3.action, BotAction::Click(_)));
+        assert!(step3.alert.is_none());
+    }
+
+    #[test]
+    fn waits_during_simulating_and_counts_match_on_return_to_league_hub() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 500,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let s1 = engine.step(CaptureOutcome::Frame(frame_league_hub()), t0);
+        assert!(matches!(s1.action, BotAction::Click(_)));
+        assert_eq!(engine.matches_completed(), 0);
+
+        let s2 = engine.step(
+            CaptureOutcome::Frame(frame_simulating()),
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(s2.state, GameState::Simulating);
+        assert_eq!(s2.action, BotAction::None);
+
+        let s3 = engine.step(
+            CaptureOutcome::Frame(frame_sim_ready()),
+            t0 + Duration::from_secs(10),
+        );
+        assert_eq!(s3.state, GameState::SimReady);
+        assert!(matches!(s3.action, BotAction::Click(_)));
+
+        let s4 = engine.step(
+            CaptureOutcome::Frame(frame_post_match()),
+            t0 + Duration::from_secs(12),
+        );
+        assert_eq!(s4.state, GameState::PostMatchAction);
+        assert!(matches!(s4.action, BotAction::Click(_)));
+
+        // Returning to LeagueHub finishes the match and increments count
+        let s5 = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_secs(15),
+        );
+        assert_eq!(s5.state, GameState::LeagueHub);
+        assert_eq!(engine.matches_completed(), 1);
+        assert!(matches!(s5.action, BotAction::Click(_)));
+    }
+
+    #[test]
+    fn alerts_immediately_when_window_minimized_or_not_found() {
+        let mut engine = BotEngine::new(BotConfig::default());
+        let t0 = Instant::now();
+
+        let min_step = engine.step(CaptureOutcome::WindowMinimized, t0);
+        assert_eq!(min_step.action, BotAction::None);
+        assert_eq!(min_step.alert, Some(AlertReason::WindowMinimized));
+        assert!(!AlertReason::WindowMinimized.message_th().is_empty());
+
+        let missing_step = engine.step(CaptureOutcome::WindowNotFound, t0 + Duration::from_secs(1));
+        assert_eq!(missing_step.action, BotAction::None);
+        assert_eq!(missing_step.alert, Some(AlertReason::WindowNotFound));
+
+        let err_step = engine.step(
+            CaptureOutcome::CaptureFailed("black frame".into()),
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(err_step.action, BotAction::None);
+        assert_eq!(
+            err_step.alert,
+            Some(AlertReason::CaptureFailed("black frame".into()))
+        );
+    }
+
+    #[test]
+    fn alerts_when_unknown_screen_exceeds_timeout() {
+        let cfg = BotConfig {
+            unknown_timeout_secs: 5,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let s1 = engine.step(CaptureOutcome::Frame(frame_unknown()), t0);
+        assert_eq!(s1.state, GameState::Unknown);
+        assert_eq!(s1.action, BotAction::None);
+        assert!(s1.alert.is_none());
+
+        let s2 = engine.step(
+            CaptureOutcome::Frame(frame_unknown()),
+            t0 + Duration::from_secs(4),
+        );
+        assert!(s2.alert.is_none());
+
+        let s3 = engine.step(
+            CaptureOutcome::Frame(frame_unknown()),
+            t0 + Duration::from_secs(6),
+        );
+        assert_eq!(s3.action, BotAction::None);
+        assert_eq!(s3.alert, Some(AlertReason::UnknownScreenTimeout));
+    }
+
+    #[test]
+    fn alerts_when_stuck_clicking_same_state_exceeds_limit() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 500,
+            max_same_state_clicks: 3,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        for i in 0..3 {
+            let s = engine.step(
+                CaptureOutcome::Frame(frame_league_hub()),
+                t0 + Duration::from_secs(i),
+            );
+            assert!(matches!(s.action, BotAction::Click(_)), "click #{i}");
+            assert!(s.alert.is_none());
+        }
+
+        // Still on LeagueHub after 3 clicks -> StuckState alert, no more clicking
+        let stuck = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_secs(3),
+        );
+        assert_eq!(stuck.action, BotAction::None);
+        assert_eq!(
+            stuck.alert,
+            Some(AlertReason::StuckState {
+                state: GameState::LeagueHub,
+                clicks: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn alerts_when_simulation_exceeds_timeout() {
+        let cfg = BotConfig {
+            sim_timeout_secs: 30,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let s1 = engine.step(CaptureOutcome::Frame(frame_simulating()), t0);
+        assert!(s1.alert.is_none());
+
+        let s2 = engine.step(
+            CaptureOutcome::Frame(frame_simulating()),
+            t0 + Duration::from_secs(31),
+        );
+        assert_eq!(s2.action, BotAction::None);
+        assert_eq!(s2.alert, Some(AlertReason::SimulationTimeout));
+    }
+
+    #[test]
+    fn alerts_when_max_matches_reached() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 500,
+            max_matches: 1,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        engine.step(CaptureOutcome::Frame(frame_league_hub()), t0);
+        engine.step(
+            CaptureOutcome::Frame(frame_simulating()),
+            t0 + Duration::from_secs(1),
+        );
+        let done = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_secs(5),
+        );
+        assert_eq!(engine.matches_completed(), 1);
+        assert_eq!(done.action, BotAction::None);
+        assert_eq!(done.alert, Some(AlertReason::MaxMatchesReached(1)));
+    }
+}
