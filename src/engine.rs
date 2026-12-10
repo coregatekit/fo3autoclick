@@ -77,12 +77,15 @@ pub struct EngineStep {
     pub log: Option<String>,
 }
 
+const MAX_NOTICE_CLICKS_WITHOUT_PROGRESS: u32 = 3;
+
 pub struct BotEngine {
     config: BotConfig,
     last_state: GameState,
     last_click_state: Option<GameState>,
     last_click_at: Option<Instant>,
     same_state_clicks: u32,
+    notice_clicks_without_progress: u32,
     unknown_since: Option<Instant>,
     black_since: Option<Instant>,
     simulating_since: Option<Instant>,
@@ -98,6 +101,7 @@ impl BotEngine {
             last_click_state: None,
             last_click_at: None,
             same_state_clicks: 0,
+            notice_clicks_without_progress: 0,
             unknown_since: None,
             black_since: None,
             simulating_since: None,
@@ -121,6 +125,7 @@ impl BotEngine {
         self.last_click_state = None;
         self.last_click_at = None;
         self.same_state_clicks = 0;
+        self.notice_clicks_without_progress = 0;
         self.unknown_since = None;
         self.black_since = None;
         self.simulating_since = None;
@@ -249,6 +254,7 @@ impl BotEngine {
             GameState::Simulating => {
                 self.unknown_since = None;
                 self.same_state_clicks = 0;
+                self.notice_clicks_without_progress = 0;
                 self.last_click_state = None;
                 self.match_in_progress = true;
 
@@ -285,7 +291,8 @@ impl BotEngine {
             | GameState::PostMatchAction
             | GameState::CupResultAction
             | GameState::ContractRenewal
-            | GameState::LevelUpPopup => {
+            | GameState::LevelUpPopup
+            | GameState::NoticePopup => {
                 self.unknown_since = None;
                 self.simulating_since = None;
 
@@ -295,6 +302,9 @@ impl BotEngine {
                     GameState::SimReady | GameState::PostMatchAction | GameState::CupResultAction
                 ) {
                     self.match_in_progress = true;
+                    self.notice_clicks_without_progress = 0;
+                } else if state == GameState::ContractRenewal {
+                    self.notice_clicks_without_progress = 0;
                 } else if state == GameState::LeagueHub && self.match_in_progress {
                     self.matches_completed += 1;
                     self.match_in_progress = false;
@@ -344,6 +354,18 @@ impl BotEngine {
                     }
                 }
 
+                if state == GameState::NoticePopup
+                    && self.notice_clicks_without_progress >= MAX_NOTICE_CLICKS_WITHOUT_PROGRESS
+                {
+                    return self.emit_alert(
+                        state,
+                        AlertReason::StuckState {
+                            state,
+                            clicks: self.notice_clicks_without_progress,
+                        },
+                    );
+                }
+
                 if self.same_state_clicks >= self.config.max_same_state_clicks {
                     return self.emit_alert(
                         state,
@@ -356,6 +378,9 @@ impl BotEngine {
 
                 if let Some(target) = det.click_target {
                     self.same_state_clicks += 1;
+                    if state == GameState::NoticePopup {
+                        self.notice_clicks_without_progress += 1;
+                    }
                     self.last_click_at = Some(now);
                     let click_text = format!(
                         "คลิก {} (ครั้งที่ {}/{})",
@@ -459,6 +484,13 @@ mod tests {
         let mut f = make_base_frame();
         fill_rect(&mut f, 0.461, 0.280, 0.535, 0.411, [240, 205, 25, 255]);
         fill_rect(&mut f, 0.472, 0.789, 0.527, 0.817, [225, 225, 225, 255]);
+        f
+    }
+
+    fn frame_notice_popup() -> RgbaFrame {
+        let mut f = make_base_frame();
+        fill_rect(&mut f, 0.395, 0.369, 0.605, 0.373, [231, 195, 16, 255]);
+        fill_rect(&mut f, 0.472, 0.565, 0.527, 0.592, [225, 225, 225, 255]);
         f
     }
 
@@ -796,6 +828,78 @@ mod tests {
         );
         assert_eq!(back.state, GameState::LeagueHub);
         assert_eq!(engine.matches_completed(), 1);
+    }
+
+    #[test]
+    fn clicks_accept_on_notice_popup_after_contract_renewal_and_continues() {
+        let cfg = BotConfig {
+            auto_renew_contract: true,
+            click_cooldown_ms: 300,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let renew = engine.step(CaptureOutcome::Frame(frame_contract_renewal()), t0);
+        assert_eq!(renew.state, GameState::ContractRenewal);
+        assert!(matches!(renew.action, BotAction::Click(_)));
+        assert!(renew.alert.is_none());
+
+        let notice = engine.step(
+            CaptureOutcome::Frame(frame_notice_popup()),
+            t0 + Duration::from_secs(1),
+        );
+        assert_eq!(notice.state, GameState::NoticePopup);
+        assert!(matches!(notice.action, BotAction::Click(_)));
+        assert!(notice.alert.is_none());
+
+        let hub = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(hub.state, GameState::LeagueHub);
+        assert!(matches!(hub.action, BotAction::Click(_)));
+        assert!(hub.alert.is_none());
+    }
+
+    #[test]
+    fn alerts_stuck_when_notice_popup_loops_repeatedly_with_league_hub() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 300,
+            max_same_state_clicks: 8,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+        let mut t = t0;
+
+        // Alternate LeagueHub -> NoticePopup without ever making simulation progress
+        let mut triggered_alert = None;
+        for _ in 0..5 {
+            let h = engine.step(CaptureOutcome::Frame(frame_league_hub()), t);
+            t += Duration::from_secs(1);
+            if h.alert.is_some() {
+                triggered_alert = h.alert;
+                break;
+            }
+            let n = engine.step(CaptureOutcome::Frame(frame_notice_popup()), t);
+            t += Duration::from_secs(1);
+            if n.alert.is_some() {
+                triggered_alert = n.alert;
+                break;
+            }
+        }
+
+        assert!(
+            matches!(
+                triggered_alert,
+                Some(AlertReason::StuckState {
+                    state: GameState::NoticePopup,
+                    ..
+                })
+            ),
+            "expected StuckState alert on repeated LeagueHub <-> NoticePopup loop, got {triggered_alert:?}"
+        );
     }
 
     #[test]

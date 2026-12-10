@@ -83,6 +83,7 @@ pub enum GameState {
     CupResultAction,
     ContractRenewal,
     LevelUpPopup,
+    NoticePopup,
     Unknown,
 }
 
@@ -96,6 +97,7 @@ impl GameState {
             GameState::CupResultAction => "หน้าสรุปผลรายการชิงถ้วย (ต่อไป / ยอมรับ / จบ)",
             GameState::ContractRenewal => "หน้าต่างต่อสัญญาสตาฟ/นักเตะ",
             GameState::LevelUpPopup => "ผู้จัดการเลเวลเพิ่มขึ้น (ยอมรับ)",
+            GameState::NoticePopup => "หน้าต่างยืนยัน (ยอมรับ)",
             GameState::Unknown => "ไม่รู้จักหน้าจอนี้",
         }
     }
@@ -277,6 +279,41 @@ const LEVEL_UP_ACCEPT_TARGET: ClickTarget = ClickTarget {
     norm_y: 0.803,
 };
 
+const NOTICE_TOP_GOLD_ROI: NormRect = NormRect {
+    x0: 0.400,
+    y0: 0.366,
+    x1: 0.600,
+    y1: 0.376,
+};
+const NOTICE_ACCEPT_WHITE_ROI: NormRect = NormRect {
+    x0: 0.474,
+    y0: 0.567,
+    x1: 0.525,
+    y1: 0.590,
+};
+const NOTICE_LEFT_DARK_ROI: NormRect = NormRect {
+    x0: 0.395,
+    y0: 0.555,
+    x1: 0.460,
+    y1: 0.605,
+};
+const NOTICE_RIGHT_DARK_ROI: NormRect = NormRect {
+    x0: 0.540,
+    y0: 0.555,
+    x1: 0.605,
+    y1: 0.605,
+};
+const NOTICE_ABOVE_DARK_ROI: NormRect = NormRect {
+    x0: 0.400,
+    y0: 0.525,
+    x1: 0.600,
+    y1: 0.555,
+};
+const NOTICE_ACCEPT_TARGET: ClickTarget = ClickTarget {
+    norm_x: 0.500,
+    norm_y: 0.579,
+};
+
 const CUP_ACTION_LEFT_CORE_ROI: NormRect = NormRect {
     x0: 0.818,
     y0: 0.942,
@@ -428,6 +465,25 @@ pub fn classify_frame(frame: &RgbaFrame) -> DetectionResult {
         return DetectionResult {
             state: GameState::LevelUpPopup,
             click_target: Some(LEVEL_UP_ACCEPT_TARGET),
+        };
+    }
+
+    // 0c. Confirmation / Notice modal popup (e.g. "ต่อสัญญาเสร็จเรียบร้อย", auto19):
+    // thin gold top border + dark modal body + centered white "ยอมรับ" button.
+    let notice_top_gold = roi_ratio(frame, NOTICE_TOP_GOLD_ROI, 1, is_subtle_gold);
+    let notice_btn = roi_ratio(frame, NOTICE_ACCEPT_WHITE_ROI, 2, is_white_or_light_gray);
+    let notice_left = roi_ratio(frame, NOTICE_LEFT_DARK_ROI, 3, is_dark);
+    let notice_right = roi_ratio(frame, NOTICE_RIGHT_DARK_ROI, 3, is_dark);
+    let notice_above = roi_ratio(frame, NOTICE_ABOVE_DARK_ROI, 3, is_dark);
+    if notice_top_gold >= 0.06
+        && notice_btn >= 0.55
+        && notice_left >= 0.70
+        && notice_right >= 0.70
+        && notice_above >= 0.70
+    {
+        return DetectionResult {
+            state: GameState::NoticePopup,
+            click_target: Some(NOTICE_ACCEPT_TARGET),
         };
     }
 
@@ -689,6 +745,22 @@ mod tests {
         assert!(
             (646..=722).contains(&cx) && (646..=666).contains(&cy),
             "expected click inside player ต่อสัญญา button, got ({cx}, {cy})"
+        );
+    }
+
+    #[test]
+    fn classifies_auto19_as_notice_popup_with_accept_button_target() {
+        let frame = load_client_screenshot("auto19.png");
+        assert_eq!((frame.width, frame.height), (1280, 720));
+        let res = classify_frame(&frame);
+        assert_eq!(res.state, GameState::NoticePopup);
+        let target = res
+            .click_target
+            .expect("NoticePopup should have accept button target");
+        let (cx, cy) = target.to_client_coords(frame.width, frame.height);
+        assert!(
+            (604..=675).contains(&cx) && (407..=426).contains(&cy),
+            "expected click inside ยอมรับ button, got ({cx}, {cy})"
         );
     }
 
