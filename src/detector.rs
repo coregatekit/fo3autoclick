@@ -187,28 +187,66 @@ const SIM_GOLD_DIVIDER_ROI: NormRect = NormRect {
     y1: 0.934,
 };
 
-const CONTRACT_RENEW_YELLOW_ROI: NormRect = NormRect {
-    x0: 0.504,
-    y0: 0.783,
-    x1: 0.566,
-    y1: 0.813,
-};
-const CONTRACT_CANCEL_WHITE_ROI: NormRect = NormRect {
-    x0: 0.434,
-    y0: 0.783,
-    x1: 0.496,
-    y1: 0.813,
-};
-const CONTRACT_ABOVE_GUARD_ROI: NormRect = NormRect {
-    x0: 0.434,
-    y0: 0.730,
-    x1: 0.566,
-    y1: 0.765,
-};
-const CONTRACT_RENEW_TARGET: ClickTarget = ClickTarget {
-    norm_x: 0.535,
-    norm_y: 0.798,
-};
+#[derive(Clone, Copy)]
+struct ContractModalLayout {
+    renew_yellow_roi: NormRect,
+    cancel_white_roi: NormRect,
+    above_guard_roi: NormRect,
+    renew_target: ClickTarget,
+}
+
+const CONTRACT_MODAL_LAYOUTS: &[ContractModalLayout] = &[
+    // Staff contract renewal modal (auto14, "ต่อสัญญาสตาฟ")
+    ContractModalLayout {
+        renew_yellow_roi: NormRect {
+            x0: 0.504,
+            y0: 0.783,
+            x1: 0.566,
+            y1: 0.813,
+        },
+        cancel_white_roi: NormRect {
+            x0: 0.434,
+            y0: 0.783,
+            x1: 0.496,
+            y1: 0.813,
+        },
+        above_guard_roi: NormRect {
+            x0: 0.434,
+            y0: 0.730,
+            x1: 0.566,
+            y1: 0.765,
+        },
+        renew_target: ClickTarget {
+            norm_x: 0.535,
+            norm_y: 0.798,
+        },
+    },
+    // Player contract renewal modal (auto18, "ต่อสัญญา")
+    ContractModalLayout {
+        renew_yellow_roi: NormRect {
+            x0: 0.504,
+            y0: 0.896,
+            x1: 0.566,
+            y1: 0.926,
+        },
+        cancel_white_roi: NormRect {
+            x0: 0.434,
+            y0: 0.896,
+            x1: 0.496,
+            y1: 0.926,
+        },
+        above_guard_roi: NormRect {
+            x0: 0.434,
+            y0: 0.840,
+            x1: 0.566,
+            y1: 0.875,
+        },
+        renew_target: ClickTarget {
+            norm_x: 0.535,
+            norm_y: 0.911,
+        },
+    },
+];
 
 const LEVEL_UP_BALL_YELLOW_ROI: NormRect = NormRect {
     x0: 0.461,
@@ -364,15 +402,17 @@ pub fn classify_frame(frame: &RgbaFrame) -> DetectionResult {
         };
     }
 
-    // 0. Contract Renewal modal popup ("ต่อสัญญาสตาฟ"): white "ยกเลิก" + yellow "ต่อสัญญา" centered at bottom of modal.
-    let contract_yellow = roi_ratio(frame, CONTRACT_RENEW_YELLOW_ROI, 2, is_bright_yellow);
-    let contract_white = roi_ratio(frame, CONTRACT_CANCEL_WHITE_ROI, 2, is_white_or_light_gray);
-    let contract_above_yellow = roi_ratio(frame, CONTRACT_ABOVE_GUARD_ROI, 3, is_bright_yellow);
-    if contract_yellow >= 0.45 && contract_white >= 0.45 && contract_above_yellow <= 0.10 {
-        return DetectionResult {
-            state: GameState::ContractRenewal,
-            click_target: Some(CONTRACT_RENEW_TARGET),
-        };
+    // 0. Contract Renewal modal popups (staff: auto14, player: auto18): white "ยกเลิก" + yellow "ต่อสัญญา" centered at bottom of modal.
+    for layout in CONTRACT_MODAL_LAYOUTS {
+        let contract_yellow = roi_ratio(frame, layout.renew_yellow_roi, 2, is_bright_yellow);
+        let contract_white = roi_ratio(frame, layout.cancel_white_roi, 2, is_white_or_light_gray);
+        let contract_above_yellow = roi_ratio(frame, layout.above_guard_roi, 3, is_bright_yellow);
+        if contract_yellow >= 0.45 && contract_white >= 0.45 && contract_above_yellow <= 0.10 {
+            return DetectionResult {
+                state: GameState::ContractRenewal,
+                click_target: Some(layout.renew_target),
+            };
+        }
     }
 
     // 0b. Manager Level Up modal popup ("ผู้จัดการเลเวลเพิ่มขึ้น"): golden ball + centered white "ยอมรับ" flanked by dark modal body.
@@ -480,7 +520,12 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to open {}: {e}", path.display()))
             .to_rgba8();
         let full = RgbaFrame::new(img.width(), img.height(), img.into_raw());
-        full.crop(1, 26, 1920, 1080)
+        full.crop(
+            1,
+            26,
+            full.width.saturating_sub(2),
+            full.height.saturating_sub(27),
+        )
     }
 
     #[test]
@@ -628,6 +673,22 @@ mod tests {
         assert!(
             (968..=1086).contains(&cx) && (846..=878).contains(&cy),
             "expected click inside ต่อสัญญา button, got ({cx}, {cy})"
+        );
+    }
+
+    #[test]
+    fn classifies_auto18_as_player_contract_renewal_with_renew_button_target() {
+        let frame = load_client_screenshot("auto18.png");
+        assert_eq!((frame.width, frame.height), (1280, 720));
+        let res = classify_frame(&frame);
+        assert_eq!(res.state, GameState::ContractRenewal);
+        let target = res
+            .click_target
+            .expect("ContractRenewal should have renew button target");
+        let (cx, cy) = target.to_client_coords(frame.width, frame.height);
+        assert!(
+            (646..=722).contains(&cx) && (646..=666).contains(&cy),
+            "expected click inside player ต่อสัญญา button, got ({cx}, {cy})"
         );
     }
 
