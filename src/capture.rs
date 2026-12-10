@@ -9,8 +9,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClientRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow,
-    IsWindowVisible,
+    EnumWindows, GetClientRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible,
 };
 
 use crate::detector::RgbaFrame;
@@ -36,14 +36,27 @@ pub fn title_matches(title: &str, filter: &str) -> bool {
     title.to_lowercase().contains(&filter.to_lowercase())
 }
 
+pub fn should_match_window(window_pid: u32, current_pid: u32, title: &str, filter: &str) -> bool {
+    window_pid != current_pid && title_matches(title, filter)
+}
+
 struct EnumState {
     filter: String,
+    current_pid: u32,
     found: Option<WindowInfo>,
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let state = unsafe { &mut *(lparam.0 as *mut EnumState) };
     if unsafe { !IsWindowVisible(hwnd).as_bool() } {
+        return BOOL(1);
+    }
+
+    let mut window_pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
+    }
+    if window_pid == state.current_pid {
         return BOOL(1);
     }
 
@@ -59,7 +72,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
 
     let title = String::from_utf16_lossy(&buf[..copied as usize]);
-    if !title_matches(&title, &state.filter) {
+    if !should_match_window(window_pid, state.current_pid, &title, &state.filter) {
         return BOOL(1);
     }
 
@@ -90,6 +103,7 @@ pub fn find_game_window(title_substr: &str) -> Option<WindowInfo> {
     }
     let mut state = EnumState {
         filter: title_substr.trim().to_string(),
+        current_pid: std::process::id(),
         found: None,
     };
     let lparam = LPARAM((&mut state as *mut EnumState) as isize);
@@ -273,5 +287,12 @@ mod tests {
     fn find_game_window_returns_none_for_nonexistent_title() {
         let info = find_game_window("__FO3_NONEXISTENT_WINDOW_TITLE_987654321__");
         assert!(info.is_none());
+    }
+
+    #[test]
+    fn should_match_window_excludes_current_process() {
+        assert!(!should_match_window(1234, 1234, "FO3 League Autoclick", "FO3"));
+        assert!(should_match_window(5678, 1234, "Project FIFA ONLINE 3 TH", "FIFA"));
+        assert!(!should_match_window(5678, 1234, "Notepad", "FIFA"));
     }
 }

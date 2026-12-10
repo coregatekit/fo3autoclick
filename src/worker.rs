@@ -11,6 +11,13 @@ use crate::engine::{BotAction, BotEngine, CaptureOutcome};
 const MAX_LOG_ENTRIES: usize = 100;
 const ALERT_DIALOG_TITLE: &str = "FO3 League Autoclick - แจ้งเตือน";
 
+fn should_probe_window(last_probe: Option<Instant>, now: Instant, interval: Duration) -> bool {
+    match last_probe {
+        None => true,
+        Some(prev) => now.saturating_duration_since(prev) >= interval,
+    }
+}
+
 pub trait GameBackend: Send + 'static {
     fn find_window(&self, title: &str) -> Option<WindowInfo>;
     fn capture(&self, hwnd: isize) -> CaptureOutcome;
@@ -147,7 +154,7 @@ struct WorkerLoop<B: GameBackend> {
     status: RunStatus,
     accumulated_run_secs: u64,
     run_started_at: Option<Instant>,
-    last_window_probe: Instant,
+    last_window_probe: Option<Instant>,
     next_poll_at: Instant,
 }
 
@@ -162,7 +169,7 @@ impl<B: GameBackend> WorkerLoop<B> {
             status: RunStatus::Stopped,
             accumulated_run_secs: 0,
             run_started_at: None,
-            last_window_probe: now - Duration::from_secs(5),
+            last_window_probe: None,
             next_poll_at: now,
         }
     }
@@ -246,12 +253,10 @@ impl<B: GameBackend> WorkerLoop<B> {
                     self.next_poll_at =
                         Instant::now() + Duration::from_millis(self.config.poll_interval_ms);
                 }
-            } else if now.saturating_duration_since(self.last_window_probe)
-                >= Duration::from_secs(1)
-            {
+            } else if should_probe_window(self.last_window_probe, now, Duration::from_secs(1)) {
                 let win = self.backend.find_window(&self.config.window_title);
                 self.sync_window_info(win.as_ref());
-                self.last_window_probe = now;
+                self.last_window_probe = Some(now);
             }
         }
     }
@@ -335,7 +340,7 @@ impl<B: GameBackend> WorkerLoop<B> {
     fn run_bot_tick(&mut self, now: Instant) {
         let win = self.backend.find_window(&self.config.window_title);
         self.sync_window_info(win.as_ref());
-        self.last_window_probe = now;
+        self.last_window_probe = Some(now);
 
         let outcome = match &win {
             None => CaptureOutcome::WindowNotFound,
@@ -662,5 +667,17 @@ mod tests {
             "TestCapture must never send clicks"
         );
         assert_eq!(handle.snapshot().status, RunStatus::Stopped);
+    }
+
+    #[test]
+    fn should_probe_window_probes_immediately_when_never_probed() {
+        let now = Instant::now();
+        assert!(should_probe_window(None, now, Duration::from_secs(1)));
+        assert!(!should_probe_window(Some(now), now, Duration::from_secs(1)));
+        assert!(should_probe_window(
+            Some(now),
+            now + Duration::from_secs(1),
+            Duration::from_secs(1),
+        ));
     }
 }

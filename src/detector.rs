@@ -53,21 +53,10 @@ impl RgbaFrame {
         if !self.is_valid() {
             return true;
         }
-        let step_x = (self.width / 32).max(1);
-        let step_y = (self.height / 18).max(1);
-        let mut y = 0;
-        while y < self.height {
-            let mut x = 0;
-            while x < self.width {
-                let [r, g, b, _] = self.pixel(x, y);
-                if r > 3 || g > 3 || b > 3 {
-                    return false;
-                }
-                x += step_x;
-            }
-            y += step_y;
-        }
-        true
+        let byte_len = (self.width as usize) * (self.height as usize) * 4;
+        self.data[..byte_len]
+            .chunks_exact(4)
+            .all(|px| px[0] <= 3 && px[1] <= 3 && px[2] <= 3)
     }
 }
 
@@ -445,5 +434,17 @@ mod tests {
 
         assert!(!GameState::LeagueHub.label_th().is_empty());
         assert!(!GameState::Unknown.label_th().is_empty());
+    }
+
+    #[test]
+    fn is_all_black_detects_non_black_pixel_between_grid_points() {
+        let mut frame = RgbaFrame::new(320, 180, vec![0; 320 * 180 * 4]);
+        // Pixel (5, 5) lies between the old 10x10 sampling grid points.
+        let idx = ((5 * 320 + 5) * 4) as usize;
+        frame.data[idx..idx + 4].copy_from_slice(&[200, 200, 200, 255]);
+        assert!(
+            !frame.is_all_black(),
+            "single bright pixel must not be treated as an all-black frame"
+        );
     }
 }

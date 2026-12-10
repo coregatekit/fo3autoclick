@@ -9,9 +9,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, IsWindow, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetForegroundWindow, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE,
+    GetForegroundWindow, GetSystemMetrics, IsWindow, PostMessageW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetForegroundWindow, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
 use crate::config::InputMode;
@@ -23,6 +23,25 @@ pub fn pack_lparam(x: i32, y: i32) -> isize {
     let lo = (x as u16) as isize;
     let hi = (y as u16) as isize;
     (hi << 16) | lo
+}
+
+fn ensure_foreground_active(set_ok: bool, is_foreground: bool) -> Result<(), String> {
+    if !set_ok || !is_foreground {
+        return Err(
+            "ไม่สามารถดึงหน้าต่างเกมขึ้นมาด้านหน้าได้ (ยกเลิกการส่ง SendInput เพื่อป้องกันคลิกผิดหน้าต่าง)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn ensure_events_sent(sent: u32, expected: u32, stage: &str) -> Result<(), String> {
+    if sent != expected {
+        return Err(format!(
+            "SendInput({stage}) sent {sent} of {expected} events"
+        ));
+    }
+    Ok(())
 }
 
 pub fn send_click(hwnd_raw: isize, x: i32, y: i32, mode: InputMode) -> Result<(), String> {
@@ -57,10 +76,10 @@ fn send_background_click(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
 }
 
 fn send_foreground_click(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
-    unsafe {
-        let _ = SetForegroundWindow(hwnd);
-    }
+    let set_ok = unsafe { SetForegroundWindow(hwnd).as_bool() };
     thread::sleep(Duration::from_millis(50));
+    let is_fg = unsafe { GetForegroundWindow() == hwnd };
+    ensure_foreground_active(set_ok, is_fg)?;
 
     let mut pt = POINT { x, y };
     if unsafe { !ClientToScreen(hwnd, &mut pt).as_bool() } {
@@ -107,14 +126,10 @@ fn send_foreground_click(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
 
     let size = std::mem::size_of::<INPUT>() as i32;
     let sent_down = unsafe { SendInput(&[move_input, down_input], size) };
-    if sent_down == 0 {
-        return Err("SendInput(move/down) failed".to_string());
-    }
+    ensure_events_sent(sent_down, 2, "move/down")?;
     thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
     let sent_up = unsafe { SendInput(&[up_input], size) };
-    if sent_up == 0 {
-        return Err("SendInput(up) failed".to_string());
-    }
+    ensure_events_sent(sent_up, 1, "up")?;
     Ok(())
 }
 
@@ -130,5 +145,16 @@ mod tests {
         );
         assert_eq!(pack_lparam(0, 0), 0);
         assert_eq!(pack_lparam(1920, 1080), (1080 << 16) | 1920);
+    }
+
+    #[test]
+    fn validate_foreground_activation_rejects_unfocused_window_and_short_send() {
+        assert!(ensure_foreground_active(false, true).is_err());
+        assert!(ensure_foreground_active(true, false).is_err());
+        assert!(ensure_foreground_active(true, true).is_ok());
+
+        assert!(ensure_events_sent(0, 2, "move/down").is_err());
+        assert!(ensure_events_sent(1, 2, "move/down").is_err());
+        assert!(ensure_events_sent(2, 2, "move/down").is_ok());
     }
 }
