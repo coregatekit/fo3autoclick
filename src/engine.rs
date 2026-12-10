@@ -6,6 +6,7 @@ use crate::detector::{classify_frame, ClickTarget, GameState, RgbaFrame};
 #[derive(Debug, Clone)]
 pub enum CaptureOutcome {
     Frame(RgbaFrame),
+    BlackFrame,
     WindowNotFound,
     WindowMinimized,
     CaptureFailed(String),
@@ -16,6 +17,7 @@ pub enum AlertReason {
     WindowNotFound,
     WindowMinimized,
     CaptureFailed(String),
+    BlackScreenTimeout,
     UnknownScreenTimeout,
     SimulationTimeout,
     StuckState { state: GameState, clicks: u32 },
@@ -34,6 +36,9 @@ impl AlertReason {
             }
             AlertReason::CaptureFailed(err) => {
                 format!("ไม่สามารถจับภาพหน้าจอเกมได้: {err}")
+            }
+            AlertReason::BlackScreenTimeout => {
+                "หน้าจอเกมเป็นสีดำสนิทนานเกินกำหนด (อาจเกมค้าง โหลดไม่ขึ้น หรือไม่ได้อยู่ในโหมด Windowed)".to_string()
             }
             AlertReason::UnknownScreenTimeout => {
                 "พบหน้าจอที่ไม่รู้จักนานเกินกำหนด (อาจจบฤดูกาล / นักเตะหมดสัญญา / มีป๊อปอัปแจ้งเตือน) กรุณาตรวจสอบเกม".to_string()
@@ -79,6 +84,7 @@ pub struct BotEngine {
     last_click_at: Option<Instant>,
     same_state_clicks: u32,
     unknown_since: Option<Instant>,
+    black_since: Option<Instant>,
     simulating_since: Option<Instant>,
     match_in_progress: bool,
     matches_completed: u32,
@@ -93,6 +99,7 @@ impl BotEngine {
             last_click_at: None,
             same_state_clicks: 0,
             unknown_since: None,
+            black_since: None,
             simulating_since: None,
             match_in_progress: false,
             matches_completed: 0,
@@ -115,6 +122,7 @@ impl BotEngine {
         self.last_click_at = None;
         self.same_state_clicks = 0;
         self.unknown_since = None;
+        self.black_since = None;
         self.simulating_since = None;
     }
 
@@ -137,7 +145,15 @@ impl BotEngine {
             CaptureOutcome::CaptureFailed(msg) => {
                 return self.emit_alert(self.last_state, AlertReason::CaptureFailed(msg));
             }
-            CaptureOutcome::Frame(frame) => self.step_frame(&frame, now),
+            CaptureOutcome::BlackFrame => self.step_black_frame(now),
+            CaptureOutcome::Frame(frame) => {
+                if frame.is_valid() && frame.is_all_black() {
+                    self.step_black_frame(now)
+                } else {
+                    self.black_since = None;
+                    self.step_frame(&frame, now)
+                }
+            }
         }
     }
 
@@ -149,6 +165,30 @@ impl BotEngine {
             action: BotAction::None,
             alert: Some(reason),
             log: Some(log_msg),
+        }
+    }
+
+    fn step_black_frame(&mut self, now: Instant) -> EngineStep {
+        self.last_state = GameState::Unknown;
+        self.unknown_since = None;
+        self.simulating_since = None;
+
+        let entered = self.black_since.is_none();
+        let since = *self.black_since.get_or_insert(now);
+        let timeout = Duration::from_secs(self.config.unknown_timeout_secs.saturating_mul(2));
+        if now.saturating_duration_since(since) >= timeout {
+            return self.emit_alert(GameState::Unknown, AlertReason::BlackScreenTimeout);
+        }
+
+        EngineStep {
+            state: GameState::Unknown,
+            action: BotAction::None,
+            alert: None,
+            log: if entered {
+                Some("พบหน้าจอดำ (กำลังโหลด) — รอหน้าจอโหลดเสร็จ...".to_string())
+            } else {
+                None
+            },
         }
     }
 
@@ -694,5 +734,69 @@ mod tests {
         );
         assert_eq!(back.state, GameState::LeagueHub);
         assert_eq!(engine.matches_completed(), 1);
+    }
+
+    #[test]
+    fn waits_through_temporary_black_loading_screen_without_alerting() {
+        let cfg = BotConfig {
+            click_cooldown_ms: 300,
+            unknown_timeout_secs: 5,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        engine.step(CaptureOutcome::Frame(frame_league_hub()), t0);
+        engine.step(
+            CaptureOutcome::Frame(frame_simulating()),
+            t0 + Duration::from_secs(1),
+        );
+
+        // Temporary 7-second black loading screen (< 2 * 5s = 10s) must NOT alert or click
+        let b1 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(2));
+        assert_eq!(b1.action, BotAction::None);
+        assert!(b1.alert.is_none());
+
+        let b2 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(9));
+        assert_eq!(b2.action, BotAction::None);
+        assert!(b2.alert.is_none());
+
+        // Screen finishes loading -> resumes normally and still counts match
+        let p1 = engine.step(
+            CaptureOutcome::Frame(frame_post_match()),
+            t0 + Duration::from_secs(10),
+        );
+        assert_eq!(p1.state, GameState::PostMatchAction);
+        assert!(matches!(p1.action, BotAction::Click(_)));
+        assert!(p1.alert.is_none());
+
+        let back = engine.step(
+            CaptureOutcome::Frame(frame_league_hub()),
+            t0 + Duration::from_secs(12),
+        );
+        assert_eq!(back.state, GameState::LeagueHub);
+        assert_eq!(engine.matches_completed(), 1);
+    }
+
+    #[test]
+    fn alerts_when_black_screen_persists_beyond_timeout() {
+        let cfg = BotConfig {
+            unknown_timeout_secs: 5,
+            ..BotConfig::default()
+        };
+        let mut engine = BotEngine::new(cfg);
+        let t0 = Instant::now();
+
+        let b1 = engine.step(CaptureOutcome::BlackFrame, t0);
+        assert_eq!(b1.action, BotAction::None);
+        assert!(b1.alert.is_none());
+
+        let b2 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(9));
+        assert!(b2.alert.is_none());
+
+        let b3 = engine.step(CaptureOutcome::BlackFrame, t0 + Duration::from_secs(11));
+        assert_eq!(b3.action, BotAction::None);
+        assert_eq!(b3.alert, Some(AlertReason::BlackScreenTimeout));
+        assert!(!AlertReason::BlackScreenTimeout.message_th().is_empty());
     }
 }

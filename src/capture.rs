@@ -268,9 +268,7 @@ pub fn capture_client_frame(hwnd_raw: isize) -> CaptureOutcome {
 
         let frame = RgbaFrame::new(width, height, rgba);
         if frame.is_all_black() {
-            return CaptureOutcome::CaptureFailed(
-                "จับภาพได้หน้าจอดำสนิท (กรุณาอย่าพับหน้าต่างเกมและใช้โหมด Windowed)".to_string(),
-            );
+            return CaptureOutcome::BlackFrame;
         }
 
         CaptureOutcome::Frame(frame)

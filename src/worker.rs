@@ -423,6 +423,12 @@ impl<B: GameBackend> WorkerLoop<B> {
                     det.state.label_th()
                 ));
             }
+            CaptureOutcome::BlackFrame => {
+                self.update_snapshot(|snap| {
+                    snap.current_state = GameState::Unknown;
+                });
+                self.push_log("ทดสอบจับภาพ: หน้าจอเป็นสีดำสนิท (อาจกำลังโหลด)".to_string());
+            }
             CaptureOutcome::WindowMinimized => {
                 self.push_log("ทดสอบจับภาพ: หน้าต่างเกมถูกพับอยู่".to_string());
             }
@@ -472,6 +478,9 @@ impl<B: GameBackend> WorkerLoop<B> {
                         det.state.label_th()
                     ));
                 }
+            }
+            CaptureOutcome::BlackFrame => {
+                self.push_log("ทดสอบคลิก: หน้าจอเป็นสีดำสนิท (อาจกำลังโหลด) จะไม่คลิก".to_string());
             }
             CaptureOutcome::CaptureFailed(err) => {
                 self.push_log(format!("ทดสอบคลิก: จับภาพไม่ได้ ({err})"));
